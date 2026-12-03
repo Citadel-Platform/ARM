@@ -59,6 +59,12 @@ void main() {
     'sessionId': 'session-1',
     'environment': 'production',
     'appVersion': at == now ? '2.0.0' : '1.9.0',
+    // What a Baker-deployed build puts on every capture (00-10 ARM-5.2).
+    'tags': <String, Object?>{
+      'baker.deploymentId': 'production-20261204T101500Z-abc1234',
+      'baker.releaseTag': at == now ? '2.0.0' : '1.9.0',
+      'baker.target': 'default',
+    },
     'context': <String, Object?>{'route': '/checkout'},
     'breadcrumbs': <Object?>[
       <String, Object?>{
@@ -95,6 +101,10 @@ void main() {
     expect(cases.first.status, ArmCaseStatus.newCase);
     expect(cases.first.breadcrumbs.single['category'], 'click');
     expect(cases.first.context['route'], '/checkout');
+    expect(cases.first.appVersion, '2.0.0');
+    expect(cases.first.tags['baker.deploymentId'], 'production-20261204T101500Z-abc1234');
+    expect(cases.first.tags['baker.releaseTag'], '2.0.0');
+    expect(cases.first.tags['baker.target'], 'default');
     expect(cases.first.stackTrace, contains('app-3f9a1c.js'), reason: 'the stack as sent');
     // Which runtime sent it survives the store and the wire, so the Console
     // can say so.

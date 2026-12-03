@@ -12,6 +12,7 @@ class ArmClient {
     this.appVersion,
     this.buildNumber,
     this.releaseChannel,
+    this.tags = const <String, String>{},
     this.contextBuilder,
     this.userIdProvider,
     this.userEmailProvider,
@@ -42,6 +43,13 @@ class ArmClient {
   final String? appVersion;
   final String? buildNumber;
   final String? releaseChannel;
+
+  /// Tags on every capture this client sends — what a build knows about
+  /// itself, such as the Baker deployment it came from (`baker.deploymentId`,
+  /// `baker.releaseTag`, `baker.target`). A capture's own tags win over these
+  /// on the same key, because the code that reported it knows more about that
+  /// one failure than the build does about all of them.
+  final Map<String, String> tags;
   final ArmContextBuilder? contextBuilder;
   final ArmValueProvider? userIdProvider;
   final ArmValueProvider? userEmailProvider;
@@ -225,6 +233,7 @@ class ArmClient {
       breadcrumbs: _breadcrumbs.toList(growable: false),
       context: context,
       tags: <String, dynamic>{
+        ...?sanitizeArmMap(this.tags),
         ...?sanitizeArmMap(tags),
         // Only when there were any. A `0` on every case would be noise on the
         // overwhelming majority of them.
@@ -236,6 +245,7 @@ class ArmClient {
       appVersion: _normalizedReleaseValue(appVersion),
       buildNumber: _normalizedReleaseValue(buildNumber),
       releaseChannel: _normalizedReleaseValue(releaseChannel),
+      environment: environment,
       handled: handled,
     );
     final result = await _sink.record(request);
@@ -369,7 +379,6 @@ String? _normalizedReleaseValue(String? value) {
   final normalized = value?.trim();
   return normalized == null || normalized.isEmpty ? null : normalized;
 }
-
 
 /// What has already been reported for one fingerprint in this session.
 class _ArmFingerprintSession {

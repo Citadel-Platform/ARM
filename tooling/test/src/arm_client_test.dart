@@ -226,47 +226,109 @@ void main() {
     );
   });
 
-  group('duplicate suppression', () {
-    test('one fingerprint is reported once and the repeats are counted', () async {
+  group('build tags and environment (00-10 ARM-5)', () {
+    test('every capture carries the client tags and its environment', () async {
       final _FakeArmSink sink = _FakeArmSink();
-      DateTime now = DateTime.utc(2026, 8, 31, 3);
       final ArmClient client = ArmClient(
         sink: sink,
-        appId: 'citadel-platform',
-        environment: 'test',
-        clock: () => now,
-      );
-      final StackTrace stackTrace = StackTrace.fromString(
-        '#0      submit (package:citadel/checkout.dart:10:2)\n',
-      );
-
-      Future<ArmCaptureResult> capture() => client.captureException(
-        error: StateError('the same fault'),
-        stackTrace: stackTrace,
-        feature: 'checkout',
-        operation: 'submit',
+        appId: 'acme-crm',
+        environment: 'production',
+        appVersion: 'v1.4.2',
+        tags: const <String, String>{
+          'baker.deploymentId': 'production-20261204T101500Z-abc1234',
+          'baker.releaseTag': 'v1.4.2',
+          'baker.target': 'acme-web',
+        },
       );
 
-      final ArmCaptureResult first = await capture();
-      for (int repeat = 0; repeat < 5; repeat += 1) {
-        now = now.add(const Duration(seconds: 2));
-        final ArmCaptureResult again = await capture();
-        // The dialog still has a case to name: reporting no case id on the
-        // second occurrence would look like the SDK had stopped working.
-        expect(again.caseId, first.caseId);
-      }
+      await client.captureException(
+        error: StateError('build tags'),
+        stackTrace: StackTrace.current,
+        feature: 'orders',
+        operation: 'load',
+        tags: <String, dynamic>{'screen': 'orders'},
+      );
 
-      // One write, not six.
-      expect(sink.requests.length, 1);
-      expect(client.suppressedCountFor(first.fingerprint), 5);
-
-      // And once the window is past, the count travels with the next report.
-      now = now.add(const Duration(minutes: 6));
-      await capture();
-      expect(sink.requests.length, 2);
-      expect(sink.requests.last.tags['suppressedSinceLastReport'], 5);
-      expect(client.suppressedCountFor(first.fingerprint), 0);
+      final ArmCaptureRequest request = sink.requests.single;
+      expect(request.environment, 'production');
+      expect(request.appVersion, 'v1.4.2');
+      expect(
+        request.tags['baker.deploymentId'],
+        'production-20261204T101500Z-abc1234',
+      );
+      expect(request.tags['baker.releaseTag'], 'v1.4.2');
+      expect(request.tags['baker.target'], 'acme-web');
+      expect(request.tags['screen'], 'orders');
     });
+
+    test(
+      'a capture\'s own tag wins over the build tag of the same name',
+      () async {
+        final _FakeArmSink sink = _FakeArmSink();
+        final ArmClient client = ArmClient(
+          sink: sink,
+          appId: 'acme-crm',
+          environment: 'staging',
+          tags: const <String, String>{'area': 'build'},
+        );
+
+        await client.captureException(
+          error: StateError('override'),
+          stackTrace: StackTrace.current,
+          feature: 'orders',
+          operation: 'load',
+          tags: <String, dynamic>{'area': 'checkout'},
+        );
+
+        expect(sink.requests.single.tags['area'], 'checkout');
+      },
+    );
+  });
+
+  group('duplicate suppression', () {
+    test(
+      'one fingerprint is reported once and the repeats are counted',
+      () async {
+        final _FakeArmSink sink = _FakeArmSink();
+        DateTime now = DateTime.utc(2026, 8, 31, 3);
+        final ArmClient client = ArmClient(
+          sink: sink,
+          appId: 'citadel-platform',
+          environment: 'test',
+          clock: () => now,
+        );
+        final StackTrace stackTrace = StackTrace.fromString(
+          '#0      submit (package:citadel/checkout.dart:10:2)\n',
+        );
+
+        Future<ArmCaptureResult> capture() => client.captureException(
+          error: StateError('the same fault'),
+          stackTrace: stackTrace,
+          feature: 'checkout',
+          operation: 'submit',
+        );
+
+        final ArmCaptureResult first = await capture();
+        for (int repeat = 0; repeat < 5; repeat += 1) {
+          now = now.add(const Duration(seconds: 2));
+          final ArmCaptureResult again = await capture();
+          // The dialog still has a case to name: reporting no case id on the
+          // second occurrence would look like the SDK had stopped working.
+          expect(again.caseId, first.caseId);
+        }
+
+        // One write, not six.
+        expect(sink.requests.length, 1);
+        expect(client.suppressedCountFor(first.fingerprint), 5);
+
+        // And once the window is past, the count travels with the next report.
+        now = now.add(const Duration(minutes: 6));
+        await capture();
+        expect(sink.requests.length, 2);
+        expect(sink.requests.last.tags['suppressedSinceLastReport'], 5);
+        expect(client.suppressedCountFor(first.fingerprint), 0);
+      },
+    );
 
     test('a capture somebody asked for is never suppressed', () async {
       final _FakeArmSink sink = _FakeArmSink();
@@ -359,19 +421,21 @@ void main() {
       expect(request.contact, 'buyer@example.com');
     });
 
-    test('an application with no ticket sink refuses instead of discarding',
-        () async {
-      final ArmClient client = ArmClient(
-        sink: _FakeArmSink(),
-        appId: 'citadel-platform',
-        environment: 'test',
-      );
+    test(
+      'an application with no ticket sink refuses instead of discarding',
+      () async {
+        final ArmClient client = ArmClient(
+          sink: _FakeArmSink(),
+          appId: 'citadel-platform',
+          environment: 'test',
+        );
 
-      await expectLater(
-        client.openSupportTicket(title: 'A', description: 'B'),
-        throwsA(isA<StateError>()),
-      );
-    });
+        await expectLater(
+          client.openSupportTicket(title: 'A', description: 'B'),
+          throwsA(isA<StateError>()),
+        );
+      },
+    );
   });
 }
 
