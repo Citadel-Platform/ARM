@@ -8,10 +8,12 @@ import 'arm_client.dart';
 class ArmBootstrap {
   const ArmBootstrap._();
 
-  static Future<void> runGuarded({
-    required ArmClient client,
-    required Future<void> Function() body,
-  }) async {
+  /// Reports framework errors and uncaught asynchronous errors to [client],
+  /// without a zone — for an application that has already started its own
+  /// `main`, such as one Baker generated, whose modules hook in before the
+  /// first frame (`observability.arm`). [PlatformDispatcher.onError] sees
+  /// every uncaught error the root zone does.
+  static void install({required ArmClient client}) {
     FlutterError.onError = (details) {
       FlutterError.presentError(details);
       unawaited(
@@ -35,6 +37,13 @@ class ArmBootstrap {
       );
       return true;
     };
+  }
+
+  static Future<void> runGuarded({
+    required ArmClient client,
+    required Future<void> Function() body,
+  }) async {
+    install(client: client);
 
     await runZonedGuarded(body, (error, stackTrace) {
       unawaited(
