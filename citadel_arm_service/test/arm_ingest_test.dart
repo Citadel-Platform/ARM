@@ -463,6 +463,8 @@ final class _Keys implements ArmIngestKeyRegistry {
   const _Keys(this.keys);
   final Map<String, String> keys;
   @override
+  Future<Set<String>?> targetsOf(String clientId) async => null;
+  @override
   Future<bool> verify(String clientId, String key) async => keys[clientId] == key;
 }
 

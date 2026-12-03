@@ -20,9 +20,13 @@ class ArmIngestConnection {
     required this.clientId,
     required this.ingestKey,
     required this.ingestUrl,
+    this.target,
     this.timeout = const Duration(seconds: 10),
     this.httpClient,
   });
+
+  /// The ARM target this app reports as (ARM → Targets). Null: `default`.
+  final String? target;
 
   final String clientId;
   final String ingestKey;
@@ -106,7 +110,13 @@ class IngestArmSink implements ArmSink {
     ).join();
     final Map<String, Object?> body = await connection.post(
       'captures',
-      <Object?>[armIngestCaptureJson(request, captureId: captureId)],
+      <Object?>[
+        armIngestCaptureJson(
+          request,
+          captureId: captureId,
+          target: connection.target,
+        ),
+      ],
     );
     final Object? captures = body['captures'];
     final Object? first = captures is List && captures.isNotEmpty
@@ -135,7 +145,9 @@ Map<String, Object?> armIngestCaptureJson(
   ArmCaptureRequest request, {
   required String captureId,
   DateTime? occurredAt,
+  String? target,
 }) => <String, Object?>{
+  'target': ?target,
   'captureId': captureId,
   'occurredAt': (occurredAt ?? DateTime.now()).toUtc().toIso8601String(),
   'source': 'flutter',

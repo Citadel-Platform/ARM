@@ -7,7 +7,8 @@ import { ArmWeb, type ArmWebOptions } from './arm.js';
  *
  *   data-client-id, data-ingest-key   required
  *   data-ingest-url                   default: the origin this script came from
- *   data-release, data-environment
+ *   data-release, data-environment, data-target
+ *   data-ticket-prompt="true"         offer a ticket after an unhandled error
  *
  * Exposes `window.citadelArm.captureException(error, options)`. Nothing here
  * throws into the page.
@@ -33,6 +34,9 @@ try {
     const environment = attribute(script, 'environment');
     if (release !== undefined) options.release = release;
     if (environment !== undefined) options.environment = environment;
+    const target = attribute(script, 'target');
+    if (target !== undefined) options.target = target;
+    if (attribute(script, 'ticket-prompt') === 'true') options.ticketPrompt = true;
     const arm = new ArmWeb(options);
     (globalThis as unknown as { citadelArm: unknown }).citadelArm = {
       captureException: (error: unknown, captureOptions?: Parameters<ArmWeb['captureException']>[1]) =>

@@ -239,6 +239,8 @@ Map<String, Object?> _capture({
     if (_string(resource['deployment.environment.name'] ?? resource['deployment.environment'])
         case final String env)
       'environment': env,
+    // The ARM target, from `OTEL_RESOURCE_ATTRIBUTES` (00-10 ARM-1).
+    if (_string(resource['citadel.arm.target']) case final String t) 'target': t,
     'context': <String, Object?>{
       'service': service,
       'language': ?language,

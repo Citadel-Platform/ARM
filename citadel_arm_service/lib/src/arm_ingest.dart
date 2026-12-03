@@ -64,7 +64,13 @@ final class ArmIngestCapture {
     this.buildNumber,
     this.releaseChannel,
     this.environment,
+    this.target = armDefaultTarget,
   });
+
+  /// Which of the project's ARM targets (an app, a site, a server) sent it.
+  /// A capture that names none belongs to the project's `default` target,
+  /// which setup creates — so every capture is attributed to one target.
+  final String target;
 
   /// The client's own id for this capture. A retry sends the same one, and
   /// the case id is derived from it, so a batch delivered twice records once.
@@ -95,6 +101,31 @@ final class ArmIngestCapture {
   final String? environment;
 }
 
+/// The answer to `GET /v1/config`.
+final class ArmIngestClientConfig {
+  const ArmIngestClientConfig({
+    required this.evidenceReady,
+    required this.tickets,
+    required this.target,
+    required this.targetKnown,
+    this.evidenceRefusal,
+  });
+
+  final bool evidenceReady;
+  final String? evidenceRefusal;
+  final bool tickets;
+  final String target;
+  final bool targetKnown;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'evidence': evidenceReady ? 'ready' : 'notSetUp',
+    if (evidenceRefusal != null) 'evidenceReason': evidenceRefusal,
+    'tickets': tickets,
+    'target': target,
+    'targetKnown': targetKnown,
+  };
+}
+
 /// Why a batch was refused, with the HTTP status the handler answers.
 final class ArmIngestRejection implements Exception {
   const ArmIngestRejection(this.status, this.code, this.message);
@@ -108,6 +139,16 @@ final class ArmIngestRejection implements Exception {
 }
 
 const int armIngestMaxBatch = 20;
+
+/// The target a capture that names none belongs to. Created with the key.
+const String armDefaultTarget = 'default';
+
+/// The target Citadel's own services report a client's failures under
+/// (ARM-6). Always accepted: it is not declared by the operator.
+const String armCitadelTarget = 'citadel';
+
+/// A target id: lower-case letters, digits and `-`, 3–40 long.
+final RegExp armTargetIdPattern = RegExp(r'^[a-z0-9][a-z0-9-]{2,39}$');
 const int armIngestMaxBodyBytes = 512 * 1024;
 const int _maxStackLength = 16000;
 const int _maxMessageLength = 4000;
@@ -270,7 +311,20 @@ ArmIngestCapture _parseCapture(Object? raw, String at, DateTime received) {
     buildNumber: optional('buildNumber', max: 60),
     releaseChannel: optional('releaseChannel', max: 60),
     environment: optional('environment', max: 60),
+    target: _target(optional('target', max: 40), at),
   );
+}
+
+String _target(String? raw, String at) {
+  if (raw == null) return armDefaultTarget;
+  if (!armTargetIdPattern.hasMatch(raw)) {
+    throw ArmIngestRejection(
+      400,
+      'invalidArgument',
+      '$at.target must be 3–40 lower-case letters, digits or "-".',
+    );
+  }
+  return raw;
 }
 
 /// A breadcrumb that does not parse is dropped, not refused: the capture it
@@ -422,7 +476,9 @@ ArmCaptureRequest armCaptureRequestFor(ArmIngestCapture capture) {
     sessionId: capture.sessionId,
     breadcrumbs: capture.breadcrumbs,
     context: capture.context,
-    tags: capture.tags,
+    // The target travels as a tag so the case, the issue's filters and every
+    // reader that already shows tags carry it without a schema change.
+    tags: <String, dynamic>{...capture.tags, 'arm.target': capture.target},
     errorName: capture.errorName,
     errorData: capture.errorData,
     recoverySnapshot: capture.recoverySnapshot,
@@ -438,6 +494,10 @@ ArmCaptureRequest armCaptureRequestFor(ArmIngestCapture capture) {
 abstract interface class ArmIngestKeyRegistry {
   /// True when [key] is the current ARM ingest key of [clientId].
   Future<bool> verify(String clientId, String key);
+
+  /// The target ids the project has declared, or null when it declares none
+  /// (a key issued before targets existed), which means only `default`.
+  Future<Set<String>?> targetsOf(String clientId);
 }
 
 /// What one capture came to.
@@ -559,6 +619,18 @@ final class ArmIngestService {
       );
     }
 
+    final Set<String> known = await _knownTargets(client);
+    for (final ArmIngestCapture capture in captures) {
+      if (!known.contains(capture.target)) {
+        throw ArmIngestRejection(
+          400,
+          'unknownTarget',
+          'This project has no ARM target "${capture.target}". Add it under '
+          'ARM → Targets, or send without a target.',
+        );
+      }
+    }
+
     final ArmProjectTarget target;
     try {
       target = await _router.resolve(client, offering: ArmRoutedOffering.evidence);
@@ -583,6 +655,58 @@ final class ArmIngestService {
       }
     }
     return outcomes;
+  }
+
+  // `default` and `citadel` always exist: an install that names no target is
+  // the project's default, and Citadel's own failures land under `citadel`.
+  Future<Set<String>> _knownTargets(String client) async => <String>{
+    armDefaultTarget,
+    armCitadelTarget,
+    ...?await _keys.targetsOf(client),
+  };
+
+  /// What an installed SDK may know about its project before sending: whether
+  /// evidence would be accepted, whether one-click tickets are on (Manifold's
+  /// helpdesk enabled and built) and whether [target] is declared.
+  ///
+  /// The same key check as a capture, so a wrong key hears 401 here first. It
+  /// writes nothing: the Platform API's readiness check calls it rather than
+  /// sending a synthetic capture that would become a case in the client's ARM.
+  Future<ArmIngestClientConfig> config({
+    required String? clientId,
+    required String? key,
+    String? target,
+  }) async {
+    final String client = clientId?.trim() ?? '';
+    final String presented = key?.trim() ?? '';
+    if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,62}$').hasMatch(client) ||
+        presented.isEmpty ||
+        !await _keys.verify(client, presented)) {
+      throw const ArmIngestRejection(
+        401,
+        'unauthenticated',
+        'The client ID and ARM ingest key do not match a client.',
+      );
+    }
+    Future<String?> refusal(ArmRoutedOffering offering) async {
+      try {
+        await _router.resolve(client, offering: offering);
+        return null;
+      } on ArmServiceException catch (error) {
+        return error.message;
+      }
+    }
+
+    final String? evidence = await refusal(ArmRoutedOffering.evidence);
+    final String? helpdesk = await refusal(ArmRoutedOffering.helpdesk);
+    final String asked = (target ?? '').trim().isEmpty ? armDefaultTarget : target!.trim();
+    return ArmIngestClientConfig(
+      evidenceReady: evidence == null,
+      evidenceRefusal: evidence,
+      tickets: helpdesk == null,
+      target: asked,
+      targetKnown: (await _knownTargets(client)).contains(asked),
+    );
   }
 
   /// Opens a Helpdesk ticket an end user sent from an app's error dialog.

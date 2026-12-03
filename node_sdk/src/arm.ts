@@ -31,6 +31,10 @@ export interface ArmNodeOptions {
   ingestUrl: string;
   release?: string;
   environment?: string;
+  /** The ARM target this process reports as (ARM → Targets). Default: the project's `default`. */
+  target?: string;
+  /** Tags put on every capture — a Baker deployment's id and release tag, for one. */
+  tags?: Record<string, unknown>;
   /** What this process is — `api`, `worker`. Recorded on every capture. */
   service?: string;
   /**
@@ -88,6 +92,7 @@ export interface ArmCapture {
   handled: boolean;
   appVersion?: string;
   environment?: string;
+  target?: string;
   context: Record<string, unknown>;
   tags: Record<string, unknown>;
   breadcrumbs: never[];
@@ -247,6 +252,8 @@ export class ArmNode {
       if (parts.name !== undefined) capture.errorName = parts.name;
       if (this.options.release !== undefined) capture.appVersion = this.options.release;
       if (this.options.environment !== undefined) capture.environment = this.options.environment;
+      if (this.options.target !== undefined) capture.target = this.options.target;
+      if (this.options.tags !== undefined) capture.tags = { ...this.options.tags, ...capture.tags };
 
       if (this.queue.length >= maxQueue) this.queue.shift();
       this.queue.push(capture);

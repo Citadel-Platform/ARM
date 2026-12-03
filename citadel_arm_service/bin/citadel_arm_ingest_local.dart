@@ -70,6 +70,8 @@ final class _OneKey implements ArmIngestKeyRegistry {
   final String client;
   final String key;
   @override
+  Future<Set<String>?> targetsOf(String clientId) async => null;
+  @override
   Future<bool> verify(String clientId, String presented) async =>
       clientId == client && presented == key;
 }

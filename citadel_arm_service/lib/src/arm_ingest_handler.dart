@@ -139,6 +139,29 @@ Future<Response> _route(
     );
   }
 
+  // What an SDK may know before sending: evidence ready, tickets on, target
+  // declared. Key-checked; writes nothing. Not cached by a browser, because
+  // the answer changes when the operator finishes a step.
+  if (request.method == 'GET' &&
+      path.length == 2 &&
+      path[0] == 'v1' &&
+      path[1] == 'config') {
+    try {
+      final ArmIngestClientConfig config = await service.config(
+        clientId: request.headers['x-citadel-client'] ?? request.url.queryParameters['client'],
+        key: request.headers['x-arm-key'] ?? request.url.queryParameters['key'],
+        target: request.url.queryParameters['target'],
+      );
+      return _json(200, <String, Object?>{'requestId': requestId, ...config.toJson()})
+          .change(headers: <String, String>{'cache-control': 'no-store'});
+    } on ArmIngestRejection catch (rejection) {
+      return _error(rejection.status, rejection.code, rejection.message, requestId);
+    } on Object catch (error, stack) {
+      stderr.writeln('ARM ingest config $requestId failed: $error\n$stack');
+      return _error(500, 'internal', 'The ARM ingest failed.', requestId);
+    }
+  }
+
   if (request.method == 'POST' &&
       path.length == 2 &&
       path[0] == 'v1' &&

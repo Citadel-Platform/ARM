@@ -26,8 +26,9 @@ void main() {
     );
   });
 
-  ArmIngestConnection connection({String key = 'key-a'}) => ArmIngestConnection(
+  ArmIngestConnection connection({String key = 'key-a', String? target}) => ArmIngestConnection(
     clientId: 'client-a',
+    target: target,
     ingestKey: key,
     ingestUrl: 'https://ingest.example/',
     httpClient: MockClient((http.Request request) async {
@@ -88,6 +89,15 @@ void main() {
     expect(stored.handled, isFalse);
   });
 
+  test('a declared target is carried; an undeclared one is refused', () async {
+    await IngestArmSink(connection(target: 'mobile-app')).record(request());
+    expect(store.captures.single.target, 'mobile-app');
+    await expectLater(
+      IngestArmSink(connection(target: 'nope-app')).record(request()),
+      throwsA(isA<ArmIngestSendException>().having((e) => e.status, 'status', 400)),
+    );
+  });
+
   test('a refused key surfaces as the ingest said it', () async {
     await expectLater(
       IngestArmSink(connection(key: 'wrong')).record(request()),
@@ -134,6 +144,8 @@ final class _Keys implements service.ArmIngestKeyRegistry {
   @override
   Future<bool> verify(String clientId, String key) async =>
       clientId == 'client-a' && key == 'key-a';
+  @override
+  Future<Set<String>?> targetsOf(String clientId) async => <String>{'mobile-app'};
 }
 
 final class _Router implements service.ArmProjectRouter {

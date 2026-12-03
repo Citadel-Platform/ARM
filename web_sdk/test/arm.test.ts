@@ -81,7 +81,7 @@ test('the wire shape is exactly what the ingest parses', async () => {
     'captureId', 'occurredAt', 'source', 'severity', 'category', 'feature', 'operation',
     'message', 'errorType', 'errorName', 'stackTrace', 'sessionId', 'handled',
     'appVersion', 'buildNumber', 'releaseChannel', 'environment', 'context', 'tags',
-    'errorData', 'breadcrumbs',
+    'errorData', 'breadcrumbs', 'target',
   ]);
   const batches: Batch[] = [];
   const arm = start(batches);
@@ -188,4 +188,129 @@ test('stack URLs lose their query, keep their path and position', async () => {
       'render@https://shop.example/reset:3:1\n' +
       '    at https://shop.example/plain.js:1:2',
   );
+});
+
+// ------------------------------------------------- targets and ticket prompt
+
+test('a target and default tags ride on every capture', async () => {
+  const batches: Batch[] = [];
+  const arm = start(batches, { target: 'shop-web', tags: { 'baker.releaseTag': 'v2.3.0' } });
+  arm.captureException(new Error('x'), { tags: { step: 'pay' } });
+  await arm.flush();
+  const capture = batches[0]?.captures[0];
+  assert.equal(capture?.target, 'shop-web');
+  assert.equal(capture?.tags['baker.releaseTag'], 'v2.3.0');
+  assert.equal(capture?.tags.step, 'pay');
+});
+
+interface Call { url: string; init?: RequestInit }
+
+function ticketIngest(calls: Call[], config: { tickets: boolean } | 'fail', ticketStatus: number[] = [201]): typeof fetch {
+  return (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    calls.push({ url: u, ...(init === undefined ? {} : { init }) });
+    if (u.includes('/v1/config')) {
+      if (config === 'fail') throw new TypeError('offline');
+      return new Response(JSON.stringify({ evidence: 'ready', ...config }), { status: 200 });
+    }
+    if (u.endsWith('/v1/tickets')) return new Response('{}', { status: ticketStatus.shift() ?? 201 });
+    return new Response('{}', { status: 202 });
+  }) as typeof fetch;
+}
+
+function dialog(): HTMLElement | null {
+  return document.querySelector('[data-citadel-arm-ticket]');
+}
+
+function click(action: string): void {
+  (dialog()?.querySelector(`[data-action="${action}"]`) as HTMLButtonElement).click();
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+function throwUnhandled(message: string): void {
+  const error = new TypeError(message);
+  window.dispatchEvent(new ErrorEvent('error', { error, message }));
+}
+
+test('tickets on: one prompt, OK, a validated email, then a linked ticket', async () => {
+  document.body.innerHTML = '';
+  const calls: Call[] = [];
+  const arm = start([], { ticketPrompt: true, target: 'shop-web', fetchImpl: ticketIngest(calls, { tickets: true }) });
+  throwUnhandled('first');
+  await arm.lastTicketOffer;
+  throwUnhandled('second');
+  await arm.lastTicketOffer;
+  assert.equal(document.querySelectorAll('[data-citadel-arm-ticket]').length, 1, 'one prompt per page');
+  assert.match(calls[0]!.url, /\/v1\/config\?client=client-a&key=arm-client-a-key&target=shop-web$/);
+  click('ok');
+  const input = dialog()!.querySelector('[data-field="email"]') as HTMLInputElement;
+  input.value = 'not-an-email';
+  click('send');
+  assert.equal(dialog()!.querySelector('[data-field="status"]')?.textContent, 'Enter a valid email address.');
+  assert.equal(calls.filter((c) => c.url.endsWith('/v1/tickets')).length, 0);
+  input.value = 'visitor@example.com';
+  click('send');
+  await settle();
+  const posts = calls.filter((c) => c.url.endsWith('/v1/tickets'));
+  assert.equal(posts.length, 1);
+  const body = JSON.parse(String(posts[0]!.init?.body)) as Record<string, string>;
+  assert.equal(body.contact, 'visitor@example.com');
+  assert.match(body.caseId!, /^ARM-\d{8}-[0-9A-F]{8}$/);
+  assert.equal(body.sessionId, getCore().currentIdentity()?.sessionId);
+  assert.match(body.requestId!, /^[A-Za-z0-9_-]{8,64}$/);
+  assert.match(dialog()!.textContent ?? '', /your ticket is open/);
+});
+
+test('a failed send says so and a retry reuses the same requestId', async () => {
+  document.body.innerHTML = '';
+  const calls: Call[] = [];
+  const arm = start([], { ticketPrompt: true, fetchImpl: ticketIngest(calls, { tickets: true }, [503, 200]) });
+  throwUnhandled('boom');
+  await arm.lastTicketOffer;
+  click('ok');
+  (dialog()!.querySelector('[data-field="email"]') as HTMLInputElement).value = 'a@b.co';
+  click('send');
+  await settle();
+  assert.equal(dialog()!.querySelector('[data-field="status"]')?.textContent, 'The ticket could not be sent. Try again.');
+  click('send');
+  await settle();
+  const ids = calls.filter((c) => c.url.endsWith('/v1/tickets')).map((c) => (JSON.parse(String(c.init?.body)) as { requestId: string }).requestId);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+  assert.match(dialog()!.textContent ?? '', /your ticket is open/);
+});
+
+test('cancel closes the prompt and sends nothing', async () => {
+  document.body.innerHTML = '';
+  const calls: Call[] = [];
+  const arm = start([], { ticketPrompt: true, fetchImpl: ticketIngest(calls, { tickets: true }) });
+  throwUnhandled('boom');
+  await arm.lastTicketOffer;
+  click('cancel');
+  assert.equal(dialog(), null);
+  assert.equal(calls.filter((c) => c.url.endsWith('/v1/tickets')).length, 0);
+});
+
+test('no prompt when tickets are off, the config fetch fails, or the option is off', async () => {
+  for (const [config, prompt] of [[{ tickets: false }, true], ['fail', true], [{ tickets: true }, false]] as const) {
+    document.body.innerHTML = '';
+    resetCoreForTesting();
+    const calls: Call[] = [];
+    const arm = start([], { ticketPrompt: prompt, fetchImpl: ticketIngest(calls, config) });
+    throwUnhandled('boom');
+    await arm.lastTicketOffer;
+    assert.equal(dialog(), null, `config ${JSON.stringify(config)}, prompt ${prompt}`);
+  }
+});
+
+test('a handled capture never prompts', async () => {
+  document.body.innerHTML = '';
+  const calls: Call[] = [];
+  const arm = start([], { ticketPrompt: true, fetchImpl: ticketIngest(calls, { tickets: true }) });
+  arm.captureException(new Error('caught'));
+  assert.equal(arm.lastTicketOffer, null);
+  assert.equal(calls.filter((c) => c.url.includes('/v1/config')).length, 0);
 });

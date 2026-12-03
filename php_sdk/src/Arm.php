@@ -92,6 +92,10 @@ final class Arm
         $this->options = $options + [
             'release' => null,
             'environment' => null,
+            // The ARM target (ARM → Targets); null is the project's default.
+            'target' => null,
+            // Tags on every capture: a Baker deployment's id and release tag.
+            'tags' => [],
             'service' => null,
             'root' => null,
             // Warnings and user errors; notices and deprecations are noise at
@@ -374,7 +378,12 @@ final class Arm
             if (PHP_SAPI !== 'cli') {
                 $context['request'] = $this->request();
             }
-            $tags = $input['tags'];
+            // Tags set at init (a Baker deployment's id and release tag) under
+            // the capture's own, which win on a clash.
+            $tags = array_merge(
+                is_array($this->options['tags']) ? $this->options['tags'] : [],
+                is_array($input['tags']) ? $input['tags'] : []
+            );
             if (($previous['suppressed'] ?? 0) > 0) {
                 $tags['suppressedSinceLastReport'] = $previous['suppressed'];
             }
@@ -402,6 +411,9 @@ final class Arm
             ];
             if ($this->options['release'] !== null) {
                 $capture['appVersion'] = (string) $this->options['release'];
+            }
+            if ($this->options['target'] !== null && $this->options['target'] !== '') {
+                $capture['target'] = (string) $this->options['target'];
             }
             if ($this->options['environment'] !== null) {
                 $capture['environment'] = (string) $this->options['environment'];

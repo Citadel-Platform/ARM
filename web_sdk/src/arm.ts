@@ -9,6 +9,7 @@ import {
 } from '@citadel/core-web';
 
 import { buildArmFingerprint } from '@citadel/arm-contract';
+import { TicketPrompt } from './ticket_prompt.js';
 
 /**
  * ARM for the browser.
@@ -37,6 +38,15 @@ export interface ArmWebOptions {
   ingestUrl: string;
   release?: string;
   environment?: string;
+  /** The ARM target this page reports as (ARM → Targets). Omitted: `default`. */
+  target?: string;
+  /** Tags added to every capture, e.g. Baker's `baker.deploymentId`. */
+  tags?: Record<string, unknown>;
+  /**
+   * After an unhandled error, offer the visitor a ticket — only when the
+   * project's Manifold helpdesk is on. Default false.
+   */
+  ticketPrompt?: boolean;
   /** Capture uncaught errors, rejections, failed requests and resources. Default true. */
   autocapture?: boolean;
   /** Most captures one page load sends. Default 30: a loop that throws is one fault. */
@@ -69,6 +79,7 @@ export interface ArmCapture {
   handled: boolean;
   appVersion?: string;
   environment?: string;
+  target?: string;
   context: Record<string, unknown>;
   tags: Record<string, unknown>;
   breadcrumbs: ReturnType<CitadelCore['breadcrumbs']['snapshot']>;
@@ -84,6 +95,7 @@ export class ArmWeb {
   private readonly seen = new Map<string, { at: number; suppressed: number }>();
   private sentThisPage = 0;
   private capturing = false;
+  private readonly ticketPrompt: TicketPrompt | null;
 
   constructor(options: ArmWebOptions) {
     this.options = options;
@@ -109,8 +121,21 @@ export class ArmWeb {
       flushIntervalMs: 3000,
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
     });
+    this.ticketPrompt =
+      options.ticketPrompt === true
+        ? new TicketPrompt({
+            clientId: options.clientId,
+            ingestKey: options.ingestKey,
+            ingestUrl: options.ingestUrl,
+            ...(options.target === undefined ? {} : { target: options.target }),
+            fetchImpl: options.fetchImpl ?? globalThis.fetch.bind(globalThis),
+          })
+        : null;
     if (options.autocapture !== false) this.install();
   }
+
+  /** The open ticket offer, if any — for tests and for pages that await it. */
+  lastTicketOffer: Promise<void> | null = null;
 
   /**
    * Reports an error the page caught. Returns the capture id, or null when it
@@ -197,6 +222,7 @@ export class ArmWeb {
           ...(document.visibilityState === undefined ? {} : { visibility: document.visibilityState }),
         },
         tags: {
+          ...this.options.tags,
           ...input.tags,
           // Only when there were any, as the Flutter SDK does.
           ...(suppressed > 0 ? { suppressedSinceLastReport: suppressed } : {}),
@@ -204,9 +230,18 @@ export class ArmWeb {
         breadcrumbs: this.core.breadcrumbs.snapshot(),
       };
       if (input.errorName !== undefined) capture.errorName = input.errorName;
+      if (this.options.target !== undefined) capture.target = this.options.target;
       if (release.release !== null) capture.appVersion = release.release;
       if (release.environment !== null) capture.environment = release.environment;
       this.transport.enqueue(capture);
+      if (this.ticketPrompt !== null && !input.handled && input.severity === 'serious') {
+        this.lastTicketOffer = this.ticketPrompt.offer({
+          captureId: capture.captureId,
+          occurredAt: capture.occurredAt,
+          sessionId: capture.sessionId,
+          message: capture.message,
+        });
+      }
       return capture.captureId;
     } catch {
       return null;

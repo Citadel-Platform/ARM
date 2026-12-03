@@ -34,43 +34,55 @@ final class FirestoreArmIngestKeyRegistry implements ArmIngestKeyRegistry {
   final String _documentsRoot;
   final Duration cacheDuration;
   final DateTime Function() _clock;
-  final Map<String, ({String? key, DateTime expiresAt})> _cache =
-      <String, ({String? key, DateTime expiresAt})>{};
+  final Map<String, ({String? key, Set<String>? targets, DateTime expiresAt})> _cache =
+      <String, ({String? key, Set<String>? targets, DateTime expiresAt})>{};
 
   @override
   Future<bool> verify(String clientId, String key) async {
+    final String? held = (await _read(clientId)).key;
+    return held != null && _constantTimeEquals(held, key);
+  }
+
+  @override
+  Future<Set<String>?> targetsOf(String clientId) async =>
+      (await _read(clientId)).targets;
+
+  /// One read of `arm_projects/{clientId}` serves the key and the targets,
+  /// cached for a minute either way. A rotated key or a removed target
+  /// therefore takes up to a minute to stop working, which is the price of not
+  /// reading the registry on every capture.
+  Future<({String? key, Set<String>? targets})> _read(String clientId) async {
     final DateTime now = _clock();
     final cached = _cache[clientId];
-    String? held;
     if (cached != null && cached.expiresAt.isAfter(now)) {
-      held = cached.key;
-    } else {
-      // A direct read of one document, never a scan of every client's: the
-      // client id names it.
-      try {
-        final firestore_api.Document document = await _firestoreApi
-            .projects
-            .databases
-            .documents
-            .get('$_documentsRoot/$armProjectsCollectionId/$clientId');
-        final String? value = document.fields?['ingestKey']?.stringValue?.trim();
-        held = value == null || value.isEmpty ? null : value;
-      } on firestore_api.DetailedApiRequestError catch (error) {
-        if (error.status != 404) {
-          throw const ArmServiceException(
-            code: ArmServiceErrorCode.unavailable,
-            message: 'The Citadel registry is unavailable.',
-            retryable: true,
-          );
-        }
-        held = null;
-      }
-      // Cached for a minute either way. A rotated key therefore takes up to a
-      // minute to stop working, which is the price of not reading the registry
-      // on every capture.
-      _cache[clientId] = (key: held, expiresAt: now.add(cacheDuration));
+      return (key: cached.key, targets: cached.targets);
     }
-    return held != null && _constantTimeEquals(held, key);
+    String? held;
+    Set<String>? targets;
+    // A direct read of one document, never a scan of every client's: the
+    // client id names it.
+    try {
+      final firestore_api.Document document = await _firestoreApi
+          .projects
+          .databases
+          .documents
+          .get('$_documentsRoot/$armProjectsCollectionId/$clientId');
+      final String? value = document.fields?['ingestKey']?.stringValue?.trim();
+      held = value == null || value.isEmpty ? null : value;
+      final Map<String, firestore_api.Value>? declared =
+          document.fields?['targets']?.mapValue?.fields;
+      targets = declared?.keys.toSet();
+    } on firestore_api.DetailedApiRequestError catch (error) {
+      if (error.status != 404) {
+        throw const ArmServiceException(
+          code: ArmServiceErrorCode.unavailable,
+          message: 'The Citadel registry is unavailable.',
+          retryable: true,
+        );
+      }
+    }
+    _cache[clientId] = (key: held, targets: targets, expiresAt: now.add(cacheDuration));
+    return (key: held, targets: targets);
   }
 }
 

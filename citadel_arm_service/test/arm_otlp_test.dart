@@ -173,6 +173,8 @@ void main() {
 final class _Keys implements ArmIngestKeyRegistry {
   const _Keys();
   @override
+  Future<Set<String>?> targetsOf(String clientId) async => null;
+  @override
   Future<bool> verify(String clientId, String key) async => clientId == 'client-a' && key == 'key-a';
 }
 

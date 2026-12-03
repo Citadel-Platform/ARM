@@ -127,6 +127,13 @@ check('invalid UTF-8 in a message does not lose the batch', count($c) === 1 && s
 $r = script("function f() { throw new \\Error('offline'); }\nf();\n", 'http://10.255.255.1:81', []);
 check('ingest unreachable: still 255, within the timeout', $r['code'] === 255 && $r['ms'] < 4000, "{$r['code']} in {$r['ms']} ms");
 
+file_put_contents($record, '');
+$r = script("\\Citadel\\Arm\\Arm::reset();\n\\Citadel\\Arm\\Arm::init(['client_id' => 'client-a', 'ingest_key' => 'k', 'ingest_url' => " . var_export($ingest, true) . ", 'target' => 'shop-api', 'tags' => ['baker.releaseTag' => 'v9', 'step' => 'base']]);\n"
+    . "\\Citadel\\Arm\\Arm::instance()->captureException(new \\Exception('tagged'), ['tags' => ['step' => 'pay']]);\n", $ingest);
+$c = received($record);
+check('target: carried on the capture', ($c[0]['target'] ?? '') === 'shop-api', json_encode($c));
+check('tags: init tags merged, the capture\'s own win', ($c[0]['tags']['baker.releaseTag'] ?? '') === 'v9' && ($c[0]['tags']['step'] ?? '') === 'pay', json_encode($c[0]['tags'] ?? null));
+
 check('no batch was refused by the ingest\'s type rules', !str_contains((string) file_get_contents($record), '"refused"'));
 
 // --------------------------------------------------------------------- web
