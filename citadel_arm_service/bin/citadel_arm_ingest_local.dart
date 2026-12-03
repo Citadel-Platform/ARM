@@ -16,7 +16,9 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 /// stand in: the key registry holds one key (`ARM_LOCAL_CLIENT`,
 /// `ARM_LOCAL_KEY`), and the router sends that client to the emulator's
 /// `(default)` database. Optionally serves the browser bundles from
-/// `ARM_LOCAL_SDK_DIR` at `/sdk/v1/`.
+/// `ARM_LOCAL_SDK_DIR` at `/sdk/v1/`, declares targets from
+/// `ARM_LOCAL_TARGETS` (comma-separated), and listens on `ARM_LOCAL_BIND`
+/// (`0.0.0.0` for a WordPress container to reach it; loopback by default).
 Future<void> main() async {
   final String host = Platform.environment['FIRESTORE_EMULATOR_HOST'] ?? '127.0.0.1:8080';
   final String client = Platform.environment['ARM_LOCAL_CLIENT'] ?? 'local-client';
@@ -29,7 +31,15 @@ Future<void> main() async {
   );
   final Handler ingest = createArmIngestHandler(
     service: ArmIngestService(
-      keys: _OneKey(client, key),
+      keys: _OneKey(
+        client,
+        key,
+        (Platform.environment['ARM_LOCAL_TARGETS'] ?? '')
+            .split(',')
+            .map((String t) => t.trim())
+            .where((String t) => t.isNotEmpty)
+            .toSet(),
+      ),
       router: _Emulator(project),
       store: FirestoreArmIngestStore(firestoreApi: api),
       rateLimiter: ArmIngestRateLimiter(capturesPerMinute: 600),
@@ -43,8 +53,8 @@ Future<void> main() async {
       if (!path[2].contains('/') && file.existsSync()) {
         return Response.ok(
           file.readAsBytesSync(),
-          headers: const <String, String>{
-            'content-type': 'application/javascript; charset=utf-8',
+          headers: <String, String>{
+            'content-type': ArmSdkAssets.contentTypeOf(path[2]),
             'access-control-allow-origin': '*',
           },
         );
@@ -55,7 +65,7 @@ Future<void> main() async {
 
   final HttpServer server = await shelf_io.serve(
     const Pipeline().addMiddleware(logRequests()).addHandler(handler),
-    InternetAddress.loopbackIPv4,
+    Platform.environment['ARM_LOCAL_BIND'] ?? InternetAddress.loopbackIPv4.address,
     port,
   );
   stdout
@@ -66,11 +76,13 @@ Future<void> main() async {
 }
 
 final class _OneKey implements ArmIngestKeyRegistry {
-  const _OneKey(this.client, this.key);
+  const _OneKey(this.client, this.key, this.targets);
   final String client;
   final String key;
+  final Set<String> targets;
   @override
-  Future<Set<String>?> targetsOf(String clientId) async => null;
+  Future<Set<String>?> targetsOf(String clientId) async =>
+      clientId == client && targets.isNotEmpty ? targets : null;
   @override
   Future<bool> verify(String clientId, String presented) async =>
       clientId == client && presented == key;

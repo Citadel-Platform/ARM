@@ -10,7 +10,8 @@ import 'arm_otlp.dart';
 /// What the ingest serves at `/sdk/v1/`, built into the image by
 /// `cloudbuild.arm.yaml`: the browser scripts `citadel-core.js` and `arm.js`,
 /// and the server packages `arm-node.tgz` (`npm install <url>`) and
-/// `arm-php.zip` (unzipped beside a PHP app). One Citadel host for everything
+/// `arm-php.zip` (unzipped beside a PHP app), and the WordPress plugin
+/// `citadel-arm.zip`, which bundles the same PHP package. One Citadel host for everything
 /// ARM, and the download is always the build that is deployed.
 ///
 /// From the ingest's own origin so a client's Content-Security-Policy names
@@ -25,6 +26,7 @@ final class ArmSdkAssets {
     'arm.js',
     'arm-node.tgz',
     'arm-php.zip',
+    'citadel-arm.zip',
   ];
 
   /// The content type each name is served as.

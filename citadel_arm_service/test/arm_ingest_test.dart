@@ -414,6 +414,7 @@ void main() {
         sdkAssets: ArmSdkAssets.fromMap(<String, String>{
           'arm-node.tgz': 'tgz',
           'arm-php.zip': 'zip',
+          'citadel-arm.zip': 'zip',
         }),
       );
       final Response node = await withAssets(Request('GET', Uri.parse('http://x/sdk/v1/arm-node.tgz')));
@@ -422,6 +423,9 @@ void main() {
       expect(node.headers['content-disposition'], 'attachment; filename="arm-node.tgz"');
       final Response php = await withAssets(Request('GET', Uri.parse('http://x/sdk/v1/arm-php.zip')));
       expect(php.headers['content-type'], 'application/zip');
+      final Response plugin = await withAssets(Request('GET', Uri.parse('http://x/sdk/v1/citadel-arm.zip')));
+      expect(plugin.statusCode, 200);
+      expect(plugin.headers['content-disposition'], 'attachment; filename="citadel-arm.zip"');
       final Response script = await withAssets(Request('GET', Uri.parse('http://x/sdk/v1/arm.js')));
       expect(script.statusCode, 404, reason: 'not in this map');
       final Response other = await withAssets(Request('GET', Uri.parse('http://x/sdk/v1/other.zip')));
