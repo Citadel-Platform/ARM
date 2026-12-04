@@ -1,8 +1,10 @@
 import 'dart:convert';
 
 import 'package:arm_tooling_core/arm_tooling_core.dart'
-    show ArmCaptureRequest, buildArmIssueId;
+    show ArmCaptureRequest, CitadelServiceArmReporter, buildArmIssueId;
 import 'package:citadel_arm_service/citadel_arm_service.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
@@ -85,6 +87,40 @@ ArmIngestService _service(_Store store, {Set<String>? targets, _Router? router})
 );
 
 void main() {
+  // ARM-6: what a Citadel service's reporter sends is what this ingest takes,
+  // through the real handler, not a hand-written copy of the body.
+  test('a Citadel service reporter\'s capture is accepted under citadel', () async {
+    final _Store store = _Store();
+    final Handler ingest = createArmIngestHandler(service: _service(store, targets: <String>{'default'}));
+    final List<int> statuses = <int>[];
+    final CitadelServiceArmReporter reporter = CitadelServiceArmReporter(
+      service: 'conduit-ingest',
+      ingestUrl: Uri.parse('http://ingest/'),
+      keyFor: (_) async => 'key-a',
+      clock: () => _now,
+      httpClient: MockClient((http.Request request) async {
+        final Response response = await ingest(
+          Request(request.method, request.url, headers: request.headers, body: request.body),
+        );
+        statuses.add(response.statusCode);
+        return http.Response(await response.readAsString(), response.statusCode);
+      }),
+    );
+    reporter.report(
+      projectId: 'client-a',
+      error: StateError('BigQuery refused the query'),
+      stackTrace: StackTrace.current,
+      operation: 'POST /v1/events',
+    );
+    await reporter.flush();
+    expect(statuses, <int>[202]);
+    expect(reporter.sent, 1);
+    final ArmCaptureRequest recorded = store.requests.single;
+    expect(recorded.tags['arm.target'], 'citadel');
+    expect(recorded.tags['citadel.service'], 'conduit-ingest');
+    expect(recorded.feature, 'conduit-ingest');
+  });
+
   group('targets', () {
     test('a capture with no target belongs to default, carried as a tag', () async {
       final _Store store = _Store();
