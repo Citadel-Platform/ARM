@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ArmClient.sessionIdProvider`: report captures under the application's session id (Conduit's), so a case opens its replay.
+
 ## 0.1.0
 
 - Initial public release of `arm_tooling`.

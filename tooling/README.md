@@ -225,6 +225,24 @@ directly from `error.runtimeType.toString()` and `message` from
 `CheckoutError: ...`; keep any app-specific classification in `feature`,
 `operation`, `category`, or `tags`.
 
+## Linking a case to its Conduit replay
+
+A Flutter app that also runs the Conduit SDK should report ARM captures under
+Conduit's session id, so the case's **Open replay** in the Console plays the
+visit the error happened in. ARM keeps its own session id otherwise, and that id
+names no Conduit recording.
+
+```dart
+final armClient = ArmClient(
+  // ...
+  sessionIdProvider: () => conduit.sessionId,
+);
+```
+
+The provider is read at every capture, so a Conduit session that starts after
+ARM is constructed is still picked up. When it returns null or an empty string,
+ARM's own session id is used.
+
 ## ARM data contract
 
 `FirebaseArmSink` writes:

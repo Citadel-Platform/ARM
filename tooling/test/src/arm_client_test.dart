@@ -37,6 +37,53 @@ void main() {
   });
 
   group('ArmClient', () {
+    test(
+      'reports under the session id the application provides, read at every capture',
+      () async {
+        final _FakeArmSink sink = _FakeArmSink();
+        String? conduitSession = 'c0ffee00-0000-4000-8000-000000000001';
+        final ArmClient client = ArmClient(
+          sink: sink,
+          appId: 'demo-web',
+          environment: 'test',
+          sessionIdProvider: () => conduitSession,
+        );
+
+        await client.captureException(
+          error: StateError('first'),
+          stackTrace: StackTrace.current,
+          feature: 'demo',
+          operation: 'one',
+        );
+        conduitSession = 'c0ffee00-0000-4000-8000-000000000002';
+        await client.captureException(
+          error: StateError('second'),
+          stackTrace: StackTrace.current,
+          feature: 'demo',
+          operation: 'two',
+        );
+        conduitSession = null;
+        await client.captureException(
+          error: StateError('third'),
+          stackTrace: StackTrace.current,
+          feature: 'demo',
+          operation: 'three',
+        );
+
+        final List<Object?> ids = <Object?>[
+          for (final ArmCaptureRequest request in sink.requests)
+            request.context['sessionId'],
+        ];
+        expect(ids[0], 'c0ffee00-0000-4000-8000-000000000001');
+        expect(ids[1], 'c0ffee00-0000-4000-8000-000000000002');
+        expect(ids[2], startsWith('session-'));
+        expect(
+          (sink.requests[1].context['session'] as Map<String, dynamic>)['id'],
+          ids[1],
+        );
+      },
+    );
+
     test('exposes case ids only from moderate severity upward', () async {
       final _FakeArmSink sink = _FakeArmSink();
       final ArmClient client = ArmClient(

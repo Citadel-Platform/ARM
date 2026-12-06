@@ -17,6 +17,7 @@ class ArmClient {
     this.userIdProvider,
     this.userEmailProvider,
     this.routeProvider,
+    this.sessionIdProvider,
     this.maxBreadcrumbs = 40,
     this.capturePrints = true,
     this.caseIdExposureThreshold = ArmSeverity.moderate,
@@ -72,7 +73,21 @@ class ArmClient {
       <String, _ArmFingerprintSession>{};
   final String _sessionId;
 
-  String get sessionId => _sessionId;
+  /// The session a capture is reported under, when the application has a
+  /// better one than ARM's own — Conduit's, so that a case opens the visit's
+  /// recording (00-10 C-3.6). Pass `() => conduit.sessionId`.
+  ///
+  /// ARM's own id is per launch and Conduit's rotates after inactivity, so
+  /// the two never match by themselves: an "Open replay" on a case carrying
+  /// ARM's id finds no recording (found live 06/12/26). Read at every capture,
+  /// because Conduit starts a new session mid-launch. Null or empty falls back
+  /// to ARM's own id.
+  final String? Function()? sessionIdProvider;
+
+  String get sessionId {
+    final String? provided = sessionIdProvider?.call();
+    return provided == null || provided.isEmpty ? _sessionId : provided;
+  }
 
   /// How many captures of [fingerprint] have been suppressed since the last
   /// one that was actually sent. Zero for a fingerprint never seen.
@@ -106,7 +121,7 @@ class ArmClient {
         contact: contact,
         caseId: capture?.caseId,
         issueId: capture?.issueId,
-        sessionId: _sessionId,
+        sessionId: sessionId,
       ),
     );
     addBreadcrumb(
@@ -229,7 +244,7 @@ class ArmClient {
       errorType: error.runtimeType.toString(),
       stackTrace: stackTrace.toString(),
       fingerprint: fingerprint,
-      sessionId: _sessionId,
+      sessionId: sessionId,
       breadcrumbs: _breadcrumbs.toList(growable: false),
       context: context,
       tags: <String, dynamic>{
@@ -332,7 +347,7 @@ class ArmClient {
     final String? route = _resolvedProviderValue(routeProvider);
     final Map<String, dynamic>? safeExtra = sanitizeArmMap(extra);
     final Map<String, dynamic> sessionContext = <String, dynamic>{
-      'id': _sessionId,
+      'id': sessionId,
       'appId': appId,
       'environment': environment,
       'releaseMode': kReleaseMode,
@@ -350,7 +365,7 @@ class ArmClient {
       if (safeExtra != null && safeExtra.isNotEmpty) ...safeExtra,
       'appId': appId,
       'environment': environment,
-      'sessionId': _sessionId,
+      'sessionId': sessionId,
       'releaseMode': kReleaseMode,
       if (_normalizedReleaseValue(appVersion) case final value?)
         'appVersion': value,
