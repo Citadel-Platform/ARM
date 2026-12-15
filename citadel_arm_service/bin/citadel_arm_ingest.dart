@@ -17,6 +17,10 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 /// evidence, this one cannot be asked to.
 Future<void> main() async {
   final String registryProjectId = _required('CITADEL_REGISTRY_PROJECT_ID');
+  final String registryDatabaseId =
+      Platform.environment['CITADEL_REGISTRY_DATABASE_ID']?.trim().isNotEmpty == true
+      ? Platform.environment['CITADEL_REGISTRY_DATABASE_ID']!.trim()
+      : '(default)';
   final int perMinute =
       int.tryParse(Platform.environment['CITADEL_ARM_INGEST_CAPTURES_PER_MINUTE'] ?? '') ??
       600;
@@ -30,10 +34,12 @@ Future<void> main() async {
     keys: FirestoreArmIngestKeyRegistry(
       firestoreApi: firestoreApi,
       registryProjectId: registryProjectId,
+      registryDatabaseId: registryDatabaseId,
     ),
     router: FirestoreArmProjectRouter(
       firestoreApi: firestoreApi,
       registryProjectId: registryProjectId,
+      registryDatabaseId: registryDatabaseId,
     ),
     store: FirestoreArmIngestStore(firestoreApi: firestoreApi),
     rateLimiter: ArmIngestRateLimiter(capturesPerMinute: perMinute),

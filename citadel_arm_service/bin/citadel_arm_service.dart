@@ -14,6 +14,11 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 Future<void> main() async {
   final audience = _required('CITADEL_ARM_SERVICE_AUDIENCE');
   final registryProjectId = _required('CITADEL_REGISTRY_PROJECT_ID');
+  // A non-production environment keeps its registry in its own database in the
+  // same project (05-07); production's is `(default)`. Without this, staging
+  // read production's registry, which its identity is denied: every ARM read
+  // answered 503.
+  final registryDatabaseId = _registryDatabaseId();
   final allowedCallers = _requiredSet('CITADEL_ARM_ALLOWED_CALLERS');
   final maxScanDocuments =
       int.tryParse(Platform.environment['CITADEL_ARM_MAX_SCAN_DOCUMENTS'] ?? '') ??
@@ -30,10 +35,12 @@ Future<void> main() async {
       router: FirestoreArmProjectRouter(
         firestoreApi: firestoreApi,
         registryProjectId: registryProjectId,
+        registryDatabaseId: registryDatabaseId,
       ),
       // Alerting configuration lives in the registry project, never in a
       // client's own database: it decides who Citadel sends messages to.
       registryProjectId: registryProjectId,
+      registryDatabaseId: registryDatabaseId,
       maxScanDocuments: maxScanDocuments,
     ),
   );
@@ -54,7 +61,7 @@ Future<void> main() async {
   final server = await shelf_io.serve(handler, InternetAddress.anyIPv4, port);
   stdout.writeln(
     'Citadel ARM evidence service listening on port ${server.port} '
-    'for registry $registryProjectId.',
+    'for registry $registryProjectId/$registryDatabaseId.',
   );
 }
 
@@ -78,4 +85,9 @@ Set<String> _requiredSet(String name) {
     exit(78);
   }
   return values;
+}
+
+String _registryDatabaseId() {
+  final value = Platform.environment['CITADEL_REGISTRY_DATABASE_ID']?.trim() ?? '';
+  return value.isEmpty ? '(default)' : value;
 }
