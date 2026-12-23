@@ -46,10 +46,6 @@ final class FakeFirestore {
           request.url.queryParameters['currentDocument.exists'] == 'true') {
         return _error(404, 'not found');
       }
-      final wanted = request.url.queryParameters['currentDocument.updateTime'];
-      if (wanted != null && wanted != store[name]?['updateTime']) {
-        return _error(400, 'the document has changed');
-      }
       _writes += 1;
       final body = jsonDecode(request.body) as Map<String, Object?>;
       _write(
@@ -97,6 +93,11 @@ final class FakeFirestore {
           (write['update']! as Map<String, Object?>)['name']! as String;
       final Object? exists =
           (write['currentDocument'] as Map<String, Object?>?)?['exists'];
+      final Object? updateTime =
+          (write['currentDocument'] as Map<String, Object?>?)?['updateTime'];
+      if (updateTime != null && updateTime != store[name]?['updateTime']) {
+        return _error(400, 'the document has changed');
+      }
       if (exists == false && store.containsKey(name)) {
         return _error(409, 'already exists');
       }

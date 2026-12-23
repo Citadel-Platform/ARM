@@ -281,18 +281,30 @@ final class ArmAlerting {
     // Only if nobody has written the record since: a later evaluation's
     // record says more than this one's.
     try {
-      await _firestoreApi.projects.databases.documents.patch(
-        firestore_api.Document(
-          name: entryName,
-          fields: <String, firestore_api.Value>{
-            'armState': _text(
-              jsonEncode(state.copyWith(outbox: const <String>[]).toJson()),
+      await _firestoreApi.projects.databases.documents.commit(
+        firestore_api.CommitRequest(
+          writes: <firestore_api.Write>[
+            firestore_api.Write(
+              update: firestore_api.Document(
+                name: entryName,
+                fields: <String, firestore_api.Value>{
+                  'armState': _text(
+                    jsonEncode(
+                      state.copyWith(outbox: const <String>[]).toJson(),
+                    ),
+                  ),
+                },
+              ),
+              updateMask: firestore_api.DocumentMask(
+                fieldPaths: const <String>['armState'],
+              ),
+              currentDocument: firestore_api.Precondition(
+                updateTime: entryTime,
+              ),
             ),
-          },
+          ],
         ),
-        entryName,
-        updateMask_fieldPaths: const <String>['armState'],
-        currentDocument_updateTime: entryTime,
+        _database,
       );
     } on firestore_api.DetailedApiRequestError {
       return;

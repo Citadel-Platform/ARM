@@ -355,6 +355,15 @@ void main() {
     expect(world.webhooks, hasLength(1));
     expect(world.alert(issueId)['status'], 'firing');
     expect(world.alert(issueId)['occurrenceCount'], 16);
+    expect(
+      jsonEncode(
+        world.fake.fields(
+          '$_registry/platform_alerts/shop/entries/'
+          '${ArmAlerting.alertIdFor(issueId)}',
+        )!['armState'],
+      ),
+      contains(r'\"outbox\":[]'),
+    );
   });
 
   test('nothing of the fault beyond what names it reaches the registry or a '
