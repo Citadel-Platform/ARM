@@ -219,6 +219,10 @@ abstract class ArmIssuePageSlice with _$ArmIssuePageSlice {
   const factory ArmIssuePageSlice({
     @Default(<ArmIssueRecord>[]) List<ArmIssueRecord> issues,
     @Default(false) bool hasMore,
+  
+    /// Where the next page starts, when it is not the last record here: a
+    /// filtered read may stop between matches.
+    ArmPageCursor? nextCursor,
   }) = _ArmIssuePageSlice;
 }
 
@@ -227,6 +231,10 @@ abstract class ArmCasePageSlice with _$ArmCasePageSlice {
   const factory ArmCasePageSlice({
     @Default(<ArmCaseRecord>[]) List<ArmCaseRecord> cases,
     @Default(false) bool hasMore,
+  
+    /// Where the next page starts, when it is not the last record here: a
+    /// filtered read may stop between matches.
+    ArmPageCursor? nextCursor,
   }) = _ArmCasePageSlice;
 }
 
@@ -609,6 +617,10 @@ abstract class ArmTicketPageSlice with _$ArmTicketPageSlice {
   const factory ArmTicketPageSlice({
     @Default(<ArmTicketRecord>[]) List<ArmTicketRecord> tickets,
     @Default(false) bool hasMore,
+  
+    /// Where the next page starts, when it is not the last record here: a
+    /// filtered read may stop between matches.
+    ArmPageCursor? nextCursor,
   }) = _ArmTicketPageSlice;
 }
 

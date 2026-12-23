@@ -22,104 +22,108 @@ void main() {
       ? 'Set FIRESTORE_EMULATOR_HOST to run this against the emulator.'
       : null;
 
-  test('a ticket the SDK writes is one the service lists and works', skip: skip,
-      () async {
-    final firestore_api.FirestoreApi api = firestore_api.FirestoreApi(
-      _EmulatorAdminClient(),
-      rootUrl: 'http://$host/',
-    );
-    final String documentsRoot =
-        'projects/$_project/databases/(default)/documents';
+  test(
+    'a ticket the SDK writes is one the service lists and works',
+    skip: skip,
+    () async {
+      final firestore_api.FirestoreApi api = firestore_api.FirestoreApi(
+        _EmulatorAdminClient(),
+        rootUrl: 'http://$host/',
+      );
+      final String documentsRoot =
+          'projects/$_project/databases/(default)/documents';
 
-    // What the device writes, byte for byte: the SDK's own document builder,
-    // through the same REST API the SDK's Firestore client uses.
-    final String ticketId = buildArmTicketId();
-    final Map<String, dynamic> document = buildArmTicketDocumentMap(
-      ticketId: ticketId,
-      updateId: '${ticketId}_1',
-      request: ArmTicketRequest(
-        title: 'Checkout will not submit',
-        description: 'It spins and then nothing happens.',
-        contact: 'buyer@example.com',
-        caseId: buildArmCaseId(),
-        issueId: buildArmIssueId('fingerprint'),
-        sessionId: buildArmSessionId('citadel-platform'),
-      ),
-      createdAt: DateTime.utc(2026, 8, 31, 3),
-      indexedUpdatedAt: DateTime.utc(2026, 8, 31, 3).toIso8601String(),
-    );
-    final String name = '$documentsRoot/$manifoldTicketsCollectionId/$ticketId';
-    await api.projects.databases.documents.patch(
-      firestore_api.Document(
-        name: name,
-        fields: <String, firestore_api.Value>{
-          'ticketId': firestore_api.Value(
-            stringValue: document['ticketId'] as String,
-          ),
-          'ticket': firestore_api.Value(
-            stringValue: document['ticket'] as String,
-          ),
-          'status': firestore_api.Value(
-            stringValue: document['status'] as String,
-          ),
-          'updatedAt': firestore_api.Value(
-            timestampValue: document['updatedAt'] as String,
-          ),
-        },
-      ),
-      name,
-    );
+      // What the device writes, byte for byte: the SDK's own document builder,
+      // through the same REST API the SDK's Firestore client uses.
+      final String ticketId = buildArmTicketId();
+      final Map<String, dynamic> document = buildArmTicketDocumentMap(
+        ticketId: ticketId,
+        updateId: '${ticketId}_1',
+        request: ArmTicketRequest(
+          title: 'Checkout will not submit',
+          description: 'It spins and then nothing happens.',
+          contact: 'buyer@example.com',
+          caseId: buildArmCaseId(),
+          issueId: buildArmIssueId('fingerprint'),
+          sessionId: buildArmSessionId('citadel-platform'),
+        ),
+        createdAt: DateTime.utc(2026, 8, 31, 3),
+        indexedUpdatedAt: DateTime.utc(2026, 8, 31, 3).toIso8601String(),
+      );
+      final String name =
+          '$documentsRoot/$manifoldTicketsCollectionId/$ticketId';
+      await api.projects.databases.documents.patch(
+        firestore_api.Document(
+          name: name,
+          fields: <String, firestore_api.Value>{
+            'ticketId': firestore_api.Value(
+              stringValue: document['ticketId'] as String,
+            ),
+            'ticket': firestore_api.Value(
+              stringValue: document['ticket'] as String,
+            ),
+            'status': firestore_api.Value(
+              stringValue: document['status'] as String,
+            ),
+            'updatedAt': firestore_api.Value(
+              timestampValue: document['updatedAt'] as String,
+            ),
+          },
+        ),
+        name,
+      );
 
-    final ArmEvidenceRepository repository = FirestoreArmEvidenceRepository(
-      firestoreApi: api,
-      router: const _FixedRouter(),
-      registryProjectId: _project,
-    );
+      final ArmEvidenceRepository repository = FirestoreArmEvidenceRepository(
+        firestoreApi: api,
+        router: const _FixedRouter(),
+        registryProjectId: _project,
+      );
 
-    final ArmTicketRecord? read = await repository.getTicket(
-      projectId: 'client-a',
-      ticketId: ticketId,
-    );
-    expect(read, isNotNull);
-    expect(read!.title, 'Checkout will not submit');
-    expect(read.updates.single.authorKind, ArmTicketAuthorKind.endUser);
-    expect(read.status, ArmTicketStatus.open);
+      final ArmTicketRecord? read = await repository.getTicket(
+        projectId: 'client-a',
+        ticketId: ticketId,
+      );
+      expect(read, isNotNull);
+      expect(read!.title, 'Checkout will not submit');
+      expect(read.updates.single.authorKind, ArmTicketAuthorKind.endUser);
+      expect(read.status, ArmTicketStatus.open);
 
-    // And it is in the listing, which is where an operator actually finds it.
-    final ArmTicketPageSlice listed = await repository.listTickets(
-      projectId: 'client-a',
-      query: const ArmTicketQuery(),
-    );
-    expect(
-      listed.tickets.map((ArmTicketRecord value) => value.ticketId),
-      contains(ticketId),
-    );
+      // And it is in the listing, which is where an operator actually finds it.
+      final ArmTicketPageSlice listed = await repository.listTickets(
+        projectId: 'client-a',
+        query: const ArmTicketQuery(),
+      );
+      expect(
+        listed.tickets.map((ArmTicketRecord value) => value.ticketId),
+        contains(ticketId),
+      );
 
-    // Working it writes the whole ticket back, history and all.
-    final ArmPrivateService service = ArmPrivateService(
-      repository: repository,
-      clock: () => DateTime.utc(2026, 8, 31, 4),
-    );
-    final ArmTicketRecord replied = await service.appendTicketUpdate(
-      projectId: 'client-a',
-      ticketId: ticketId,
-      draft: const ArmTicketUpdateDraft(
-        authorKind: ArmTicketAuthorKind.operator,
-        body: 'Looking at it now.',
-      ),
-      authorLabel: 'operator@example.com',
-    );
-    expect(replied.updates.length, 2);
+      // Working it writes the whole ticket back, history and all.
+      final ArmPrivateService service = ArmPrivateService(
+        repository: repository,
+        clock: () => DateTime.utc(2026, 8, 31, 4),
+      );
+      final ArmTicketRecord replied = await service.appendTicketUpdate(
+        projectId: 'client-a',
+        ticketId: ticketId,
+        draft: const ArmTicketUpdateDraft(
+          authorKind: ArmTicketAuthorKind.operator,
+          body: 'Looking at it now.',
+        ),
+        authorLabel: 'operator@example.com',
+      );
+      expect(replied.updates.length, 2);
 
-    final ArmTicketRecord? reread = await repository.getTicket(
-      projectId: 'client-a',
-      ticketId: ticketId,
-    );
-    // The customer's first message survives the operator's reply: a partial
-    // write of a history is a history with a hole in it.
-    expect(reread!.updates.first.body, 'It spins and then nothing happens.');
-    expect(reread.updates.last.authorLabel, 'operator@example.com');
-  });
+      final ArmTicketRecord? reread = await repository.getTicket(
+        projectId: 'client-a',
+        ticketId: ticketId,
+      );
+      // The customer's first message survives the operator's reply: a partial
+      // write of a history is a history with a hole in it.
+      expect(reread!.updates.first.body, 'It spins and then nothing happens.');
+      expect(reread.updates.last.authorLabel, 'operator@example.com');
+    },
+  );
 }
 
 const String _project = 'demo-citadel-arm';
@@ -133,12 +137,11 @@ final class _FixedRouter implements ArmProjectRouter {
   Future<ArmProjectTarget> resolve(
     String projectId, {
     ArmRoutedOffering offering = ArmRoutedOffering.evidence,
-  }) async =>
-      const ArmProjectTarget(
-        projectId: _project,
-        customerProjectId: _project,
-        databaseId: '(default)',
-      );
+  }) async => const ArmProjectTarget(
+    projectId: _project,
+    customerProjectId: _project,
+    databaseId: '(default)',
+  );
 }
 
 /// Reaches the emulator the way the deployed service reaches Firestore: as an

@@ -30,7 +30,10 @@ void main() {
   final DateTime now = DateTime.now().toUtc();
 
   setUp(() {
-    api = firestore_api.FirestoreApi(_EmulatorAdminClient(), rootUrl: 'http://$host/');
+    api = firestore_api.FirestoreApi(
+      _EmulatorAdminClient(),
+      rootUrl: 'http://$host/',
+    );
     final _FixedRouter router = _FixedRouter();
     ingest = ArmIngestService(
       keys: const _Keys(),
@@ -46,7 +49,11 @@ void main() {
     );
   });
 
-  Map<String, Object?> capture(String id, String message, DateTime at) => <String, Object?>{
+  Map<String, Object?> capture(
+    String id,
+    String message,
+    DateTime at,
+  ) => <String, Object?>{
     'captureId': id,
     'occurredAt': at.toIso8601String(),
     'source': 'web',
@@ -55,7 +62,8 @@ void main() {
     'operation': 'pay',
     'errorType': 'TypeError',
     'message': message,
-    'stackTrace': 'TypeError: $message\n    at pay (https://x.example/app-3f9a1c.js:1:2)',
+    'stackTrace':
+        'TypeError: $message\n    at pay (https://x.example/app-3f9a1c.js:1:2)',
     'sessionId': 'session-1',
     'environment': 'production',
     'appVersion': at == now ? '2.0.0' : '1.9.0',
@@ -76,107 +84,182 @@ void main() {
     ],
   };
 
-  test('captures become an issue and cases the evidence service reads', skip: skip, () async {
-    await ingest.accept(clientId: client, key: 'k', body: <Object?>[
-      capture('a', 'Order 9817 failed', now),
-      capture('b', 'Order 1042 failed', now),
-    ]);
+  test(
+    'captures become an issue and cases the evidence service reads',
+    skip: skip,
+    () async {
+      await ingest.accept(
+        clientId: client,
+        key: 'k',
+        body: <Object?>[
+          capture('a', 'Order 9817 failed', now),
+          capture('b', 'Order 1042 failed', now),
+        ],
+      );
 
-    final List<ArmIssueRecord> issues = (await evidence.listIssues(
-      projectId: client,
-      query: const ArmIssueQuery(pageSize: 100),
-    )).issues.where((i) => i.feature == 'checkout-$client').toList();
-    expect(issues, hasLength(1), reason: 'one fault, grouped');
-    final ArmIssueRecord issue = issues.single;
-    expect(issue.caseCount, 2);
-    expect(issue.severity, 'serious');
-    expect(issue.environment, 'production');
-    expect(issue.lastSeenAt.isAtSameMomentAs(DateTime.parse(now.toIso8601String())), isTrue);
+      final List<ArmIssueRecord> issues = (await evidence.listIssues(
+        projectId: client,
+        query: const ArmIssueQuery(pageSize: 100),
+      )).issues.where((i) => i.feature == 'checkout-$client').toList();
+      expect(issues, hasLength(1), reason: 'one fault, grouped');
+      final ArmIssueRecord issue = issues.single;
+      expect(issue.caseCount, 2);
+      expect(issue.severity, 'serious');
+      expect(issue.environment, 'production');
+      expect(
+        issue.lastSeenAt.isAtSameMomentAs(
+          DateTime.parse(now.toIso8601String()),
+        ),
+        isTrue,
+      );
 
-    final List<ArmCaseRecord> cases = (await evidence.listCases(
-      projectId: client,
-      query: ArmCaseQuery(issueId: issue.issueId, pageSize: 100),
-    )).cases;
-    expect(cases, hasLength(2));
-    expect(cases.first.status, ArmCaseStatus.newCase);
-    expect(cases.first.breadcrumbs.single['category'], 'click');
-    expect(cases.first.context['route'], '/checkout');
-    expect(cases.first.appVersion, '2.0.0');
-    expect(cases.first.tags['baker.deploymentId'], 'production-20261204T101500Z-abc1234');
-    expect(cases.first.tags['baker.releaseTag'], '2.0.0');
-    expect(cases.first.tags['baker.target'], 'default');
-    expect(cases.first.stackTrace, contains('app-3f9a1c.js'), reason: 'the stack as sent');
-    // Which runtime sent it survives the store and the wire, so the Console
-    // can say so.
-    expect(cases.first.source, 'web');
-    expect(
-      decodeArmCaseRecord(jsonDecode(jsonEncode(encodeArmCaseRecord(cases.first)))).source,
-      'web',
-    );
-  });
+      final List<ArmCaseRecord> cases = (await evidence.listCases(
+        projectId: client,
+        query: ArmCaseQuery(issueId: issue.issueId, pageSize: 100),
+      )).cases;
+      expect(cases, hasLength(2));
+      expect(cases.first.status, ArmCaseStatus.newCase);
+      expect(cases.first.breadcrumbs.single['category'], 'click');
+      expect(cases.first.context['route'], '/checkout');
+      expect(cases.first.appVersion, '2.0.0');
+      expect(
+        cases.first.tags['baker.deploymentId'],
+        'production-20261204T101500Z-abc1234',
+      );
+      expect(cases.first.tags['baker.releaseTag'], '2.0.0');
+      expect(cases.first.tags['baker.target'], 'default');
+      expect(
+        cases.first.stackTrace,
+        contains('app-3f9a1c.js'),
+        reason: 'the stack as sent',
+      );
+      // Which runtime sent it survives the store and the wire, so the Console
+      // can say so.
+      expect(cases.first.source, 'web');
+      expect(
+        decodeArmCaseRecord(
+          jsonDecode(jsonEncode(encodeArmCaseRecord(cases.first))),
+        ).source,
+        'web',
+      );
+    },
+  );
 
-  test('a ticket the ingest opens is one the Helpdesk reads', skip: skip, () async {
-    final String requestId = 'req-${now.microsecondsSinceEpoch}';
-    final opened = await ingest.openTicket(clientId: client, key: 'k', body: <String, Object?>{
-      'requestId': requestId,
-      'title': 'Cannot pay $client',
-      'description': 'The button spins.',
-      'contact': 'amy@example.sg',
-      'caseId': 'ARM-20260923-ABCDEF12',
-    });
-    final again = await ingest.openTicket(clientId: client, key: 'k', body: <String, Object?>{
-      'requestId': requestId,
-      'title': 'A different title the second time',
-      'description': 'x',
-    });
-    expect(again.duplicate, isTrue, reason: 'written only when no ticket has the id');
-    final tickets = (await evidence.listTickets(
-      projectId: client,
-      query: const ArmTicketQuery(pageSize: 100),
-    )).tickets.where((t) => t.ticketId == opened.ticketId).toList();
-    expect(tickets, hasLength(1));
-    expect(tickets.single.title, 'Cannot pay $client', reason: 'the redelivery did not overwrite it');
-    expect(tickets.single.reporterContact, 'amy@example.sg');
-    expect(tickets.single.caseIds, <String>['ARM-20260923-ABCDEF12']);
-  });
+  test(
+    'a ticket the ingest opens is one the Helpdesk reads',
+    skip: skip,
+    () async {
+      final String requestId = 'req-${now.microsecondsSinceEpoch}';
+      final opened = await ingest.openTicket(
+        clientId: client,
+        key: 'k',
+        body: <String, Object?>{
+          'requestId': requestId,
+          'title': 'Cannot pay $client',
+          'description': 'The button spins.',
+          'contact': 'amy@example.sg',
+          'caseId': 'ARM-20260923-ABCDEF12',
+        },
+      );
+      final again = await ingest.openTicket(
+        clientId: client,
+        key: 'k',
+        body: <String, Object?>{
+          'requestId': requestId,
+          'title': 'A different title the second time',
+          'description': 'x',
+        },
+      );
+      expect(
+        again.duplicate,
+        isTrue,
+        reason: 'written only when no ticket has the id',
+      );
+      final tickets = (await evidence.listTickets(
+        projectId: client,
+        query: const ArmTicketQuery(pageSize: 100),
+      )).tickets.where((t) => t.ticketId == opened.ticketId).toList();
+      expect(tickets, hasLength(1));
+      expect(
+        tickets.single.title,
+        'Cannot pay $client',
+        reason: 'the redelivery did not overwrite it',
+      );
+      expect(tickets.single.reporterContact, 'amy@example.sg');
+      expect(tickets.single.caseIds, <String>['ARM-20260923-ABCDEF12']);
+    },
+  );
 
-  test('a redelivery records nothing new, triage survives, and a late capture '
-      'does not move the issue backwards', skip: skip, () async {
-    final String issueId = (await ingest.accept(clientId: client, key: 'k', body: <Object?>[
-      capture('c', 'Order 7 failed', now),
-    ])).single.issueId;
+  test(
+    'a redelivery records nothing new, triage survives, and a late capture '
+    'does not move the issue backwards',
+    skip: skip,
+    () async {
+      final String issueId = (await ingest.accept(
+        clientId: client,
+        key: 'k',
+        body: <Object?>[capture('c', 'Order 7 failed', now)],
+      )).single.issueId;
 
-    final List<ArmIngestOutcome> again = await ingest.accept(
-      clientId: client,
-      key: 'k',
-      body: <Object?>[capture('c', 'Order 7 failed', now)],
-    );
-    expect(again.single.duplicate, isTrue);
+      final List<ArmIngestOutcome> again = await ingest.accept(
+        clientId: client,
+        key: 'k',
+        body: <Object?>[capture('c', 'Order 7 failed', now)],
+      );
+      expect(again.single.duplicate, isTrue);
 
-    await evidence.updateIssueStatus(
-      projectId: client,
-      issueId: issueId,
-      mutation: const ArmIssueStatusMutation(
-        status: ArmIssueStatus.investigating,
-        updatedBy: 'operator@example.com',
-      ),
-    );
+      await evidence.updateIssueStatus(
+        projectId: client,
+        issueId: issueId,
+        mutation: const ArmIssueStatusMutation(
+          status: ArmIssueStatus.investigating,
+          updatedBy: 'operator@example.com',
+        ),
+      );
 
-    // Sent as a page closed an hour ago, arriving now.
-    await ingest.accept(clientId: client, key: 'k', body: <Object?>[
-      capture('d', 'Order 8 failed', now.subtract(const Duration(hours: 1))),
-    ]);
+      // Sent as a page closed an hour ago, arriving now.
+      await ingest.accept(
+        clientId: client,
+        key: 'k',
+        body: <Object?>[
+          capture(
+            'd',
+            'Order 8 failed',
+            now.subtract(const Duration(hours: 1)),
+          ),
+        ],
+      );
 
-    final ArmIssueRecord issue = (await evidence.listIssues(
-      projectId: client,
-      query: const ArmIssueQuery(pageSize: 100),
-    )).issues.singleWhere((i) => i.issueId == issueId);
-    expect(issue.caseCount, 4, reason: 'a, b, c and d — the redelivery of c is not counted');
-    expect(issue.status, ArmIssueStatus.investigating, reason: 'an operator\'s triage survives recurrence');
-    expect(issue.appVersion, '2.0.0', reason: 'the latest occurrence\'s release, not the late one\'s');
-    expect(issue.lastSeenAt.isBefore(now.subtract(const Duration(minutes: 30))), isFalse);
-    expect(issue.firstSeenAt.isBefore(now), isTrue, reason: 'the late capture is the earliest');
-  });
+      final ArmIssueRecord issue = (await evidence.listIssues(
+        projectId: client,
+        query: const ArmIssueQuery(pageSize: 100),
+      )).issues.singleWhere((i) => i.issueId == issueId);
+      expect(
+        issue.caseCount,
+        4,
+        reason: 'a, b, c and d — the redelivery of c is not counted',
+      );
+      expect(
+        issue.status,
+        ArmIssueStatus.investigating,
+        reason: 'an operator\'s triage survives recurrence',
+      );
+      expect(
+        issue.appVersion,
+        '2.0.0',
+        reason: 'the latest occurrence\'s release, not the late one\'s',
+      );
+      expect(
+        issue.lastSeenAt.isBefore(now.subtract(const Duration(minutes: 30))),
+        isFalse,
+      );
+      expect(
+        issue.firstSeenAt.isBefore(now),
+        isTrue,
+        reason: 'the late capture is the earliest',
+      );
+    },
+  );
 }
 
 const String _project = 'demo-citadel-arm';

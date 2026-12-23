@@ -139,7 +139,7 @@ final class ArmPrivateService {
     _validateIssueQuery(query);
     final slice = await _repository.listIssues(projectId: target, query: query);
     if (slice.issues.length > query.pageSize ||
-        (slice.hasMore && slice.issues.isEmpty)) {
+        (slice.hasMore && slice.issues.isEmpty && slice.nextCursor == null)) {
       throw _invalidRepositoryPage();
     }
     final issues = slice.issues.map(_validatedIssue).toList(growable: false)
@@ -149,10 +149,11 @@ final class ArmPrivateService {
       issues: issues,
       nextPageToken: slice.hasMore
           ? encodeArmPageToken(
-              ArmPageCursor(
-                timestamp: issues.last.lastSeenAt,
-                documentId: issues.last.issueId,
-              ),
+              slice.nextCursor ??
+                  ArmPageCursor(
+                    timestamp: issues.last.lastSeenAt,
+                    documentId: issues.last.issueId,
+                  ),
             )
           : null,
     );
@@ -166,7 +167,7 @@ final class ArmPrivateService {
     _validateCaseQuery(query);
     final slice = await _repository.listCases(projectId: target, query: query);
     if (slice.cases.length > query.pageSize ||
-        (slice.hasMore && slice.cases.isEmpty)) {
+        (slice.hasMore && slice.cases.isEmpty && slice.nextCursor == null)) {
       throw _invalidRepositoryPage();
     }
     final cases = slice.cases.map(_validatedCase).toList(growable: false)
@@ -176,10 +177,11 @@ final class ArmPrivateService {
       cases: cases,
       nextPageToken: slice.hasMore
           ? encodeArmPageToken(
-              ArmPageCursor(
-                timestamp: cases.last.createdAt,
-                documentId: cases.last.caseId,
-              ),
+              slice.nextCursor ??
+                  ArmPageCursor(
+                    timestamp: cases.last.createdAt,
+                    documentId: cases.last.caseId,
+                  ),
             )
           : null,
     );
@@ -379,7 +381,7 @@ final class ArmPrivateService {
       query: query,
     );
     if (slice.tickets.length > query.pageSize ||
-        (slice.hasMore && slice.tickets.isEmpty)) {
+        (slice.hasMore && slice.tickets.isEmpty && slice.nextCursor == null)) {
       throw _invalidRepositoryPage();
     }
     // Newest activity first. A ticket somebody replied to an hour ago is what
@@ -394,10 +396,11 @@ final class ArmPrivateService {
       tickets: tickets,
       nextPageToken: slice.hasMore
           ? encodeArmPageToken(
-              ArmPageCursor(
-                timestamp: tickets.last.updatedAt,
-                documentId: tickets.last.ticketId,
-              ),
+              slice.nextCursor ??
+                  ArmPageCursor(
+                    timestamp: tickets.last.updatedAt,
+                    documentId: tickets.last.ticketId,
+                  ),
             )
           : null,
     );
@@ -656,7 +659,9 @@ final class ArmPrivateService {
     final target = _projectId(projectId);
     final id = _resourceId(channelId, 'channelId');
     final current = await _repository.readAlerting(projectId: target);
-    if (!current.channels.any((ArmNotificationChannel c) => c.channelId == id)) {
+    if (!current.channels.any(
+      (ArmNotificationChannel c) => c.channelId == id,
+    )) {
       throw const ArmServiceException(
         code: ArmServiceErrorCode.notFound,
         message: 'ARM notification channel was not found.',

@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
+import 'support/fake_firestore.dart';
+
 const String _registryProjectId = 'citadel-platform';
 const String _citadelProjectId = 'axis-education';
 const String _customerProjectId = 'luminary-axis-dashboard';
@@ -210,6 +212,112 @@ void main() {
     },
   );
 
+  group('a collection larger than one request may read', () {
+    const root = 'projects/$_customerProjectId/databases/citadel-arm/documents';
+    final base = DateTime.utc(2026, 9, 1);
+
+    /// [count] cases a second apart, alternating stored types, every tenth one
+    /// belonging to `issue_rare`, and pairs sharing a timestamp.
+    FakeFirestore seeded(int count) =>
+        FakeFirestore(<String, Map<String, Object?>>{
+          ..._registryDocuments(),
+          for (var i = 0; i < count; i += 1)
+            '$root/armCases/case_${'$i'.padLeft(6, '0')}': <String, Object?>{
+              'name': '$root/armCases/case_${'$i'.padLeft(6, '0')}',
+              'fields': <String, Object?>{
+                'caseId': <String, Object?>{
+                  'stringValue': 'case_${'$i'.padLeft(6, '0')}',
+                },
+                'issueId': <String, Object?>{
+                  'stringValue': i % 10 == 0 ? 'issue_rare' : 'issue_common',
+                },
+                'createdAt': <String, Object?>{
+                  (i % 3 == 0 ? 'stringValue' : 'timestampValue'): base
+                      .add(Duration(seconds: i ~/ 2))
+                      .toIso8601String(),
+                },
+              },
+            },
+        });
+
+    ArmPrivateService serviceOver(FakeFirestore fake, {int budget = 5000}) =>
+        ArmPrivateService(
+          repository: FirestoreArmEvidenceRepository(
+            registryProjectId: _registryProjectId,
+            firestoreApi: fake.api,
+            maxScanDocuments: budget,
+            router: FirestoreArmProjectRouter(
+              firestoreApi: fake.api,
+              registryProjectId: _registryProjectId,
+            ),
+          ),
+        );
+
+    Future<List<String>> readAll(
+      ArmPrivateService service, {
+      String? issueId,
+      DateTime? since,
+    }) async {
+      final ids = <String>[];
+      String? token;
+      do {
+        final page = await service.listCases(
+          projectId: _citadelProjectId,
+          query: ArmCaseQuery(
+            pageSize: 100,
+            issueId: issueId,
+            since: since,
+            cursor: token == null ? null : decodeArmPageToken(token),
+          ),
+        );
+        ids.addAll(page.cases.map((item) => item.caseId));
+        token = page.nextPageToken;
+      } while (token != null);
+      return ids;
+    }
+
+    test('is paged end to end, once each, newest first', () async {
+      final fake = seeded(6001);
+      final ids = await readAll(serviceOver(fake));
+      expect(ids, hasLength(6001));
+      expect(ids.toSet(), hasLength(6001));
+      expect(ids, ids.toList()..sort((a, b) => b.compareTo(a)));
+    });
+
+    test('costs a page, not the collection', () async {
+      final fake = seeded(6001);
+      await serviceOver(fake).listCases(
+        projectId: _citadelProjectId,
+        query: const ArmCaseQuery(pageSize: 25),
+      );
+      expect(fake.documentsRead, lessThan(110));
+    });
+
+    test('answers one issue with or without its composite index', () async {
+      final wanted = <String>[
+        for (var i = 590; i >= 0; i -= 10) 'case_${'$i'.padLeft(6, '0')}',
+      ];
+      for (final missing in <bool>[false, true]) {
+        final fake = seeded(600)..missingCompositeIndex = missing;
+        // A budget far below the collection: pages stop short and resume.
+        final ids = await readAll(
+          serviceOver(fake, budget: 100),
+          issueId: 'issue_rare',
+        );
+        expect(ids, wanted, reason: 'missing index: $missing');
+      }
+    });
+
+    test('honours since exactly, for both stored types', () async {
+      final ids = await readAll(
+        serviceOver(seeded(400)),
+        since: base.add(const Duration(seconds: 150)),
+      );
+      expect(ids, hasLength(100));
+      expect(ids.last, 'case_000300');
+    });
+  });
+
   test('writes only the status envelope when a case is resolved', () async {
     final requests = <String>[];
     final service = ArmPrivateService(repository: _repository(requests));
@@ -389,7 +497,7 @@ void main() {
     },
   );
 
-  test('fails loudly when the collection outgrows the scan limit', () async {
+  test('a page stops at the read budget and says where to carry on', () async {
     final repository = FirestoreArmEvidenceRepository(
       registryProjectId: 'citadel-platform',
       firestoreApi: _api(<String>[], _allDocuments()),
@@ -400,19 +508,13 @@ void main() {
       maxScanDocuments: 1,
     );
 
-    await expectLater(
-      repository.listIssues(
-        projectId: _citadelProjectId,
-        query: const ArmIssueQuery(),
-      ),
-      throwsA(
-        isA<ArmServiceException>().having(
-          (error) => error.code,
-          'code',
-          ArmServiceErrorCode.failedPrecondition,
-        ),
-      ),
+    final page = await repository.listIssues(
+      projectId: _citadelProjectId,
+      query: const ArmIssueQuery(environment: 'staging'),
     );
+    expect(page.issues, isEmpty);
+    expect(page.hasMore, isTrue);
+    expect(page.nextCursor?.documentId, 'issue_string_newest');
   });
 
   test(
@@ -492,65 +594,8 @@ firestore_api.FirestoreApi _api(
   List<String> requests,
   Map<String, Map<String, Object?>> documents,
 ) {
-  final store = Map<String, Map<String, Object?>>.from(documents);
-  return firestore_api.FirestoreApi(
-    MockClient((http.Request request) async {
-      final path = Uri.decodeFull(request.url.path);
-      requests.add('${request.method} $path?${request.url.query}');
-      final name = path.replaceFirst('/v1/', '');
-
-      if (request.method == 'GET' && name.endsWith('/documents/armIssues')) {
-        return _json(_listResponse(store, 'armIssues'));
-      }
-      if (request.method == 'GET' && name.endsWith('/documents/armCases')) {
-        return _json(_listResponse(store, 'armCases'));
-      }
-      if (request.method == 'GET') {
-        final document = store[name];
-        return document == null ? _notFound() : _json(document);
-      }
-      if (request.method == 'PATCH') {
-        final existing = store[name];
-        // Firestore's patch creates when there is no precondition, and the
-        // triage writes send `currentDocument.exists=true` precisely so that
-        // they do not. Tickets are written without one, because a new ticket
-        // has nothing to update.
-        final bool requiresExisting = request.url.queryParameters.containsKey(
-          'currentDocument.exists',
-        );
-        if (existing == null && requiresExisting) {
-          return _notFound();
-        }
-        final patch = jsonDecode(request.body) as Map<String, Object?>;
-        final fields = Map<String, Object?>.from(
-          (existing?['fields'] ?? const <String, Object?>{})
-              as Map<String, Object?>,
-        )..addAll(patch['fields']! as Map<String, Object?>);
-        final merged = <String, Object?>{'name': name, 'fields': fields};
-        store[name] = merged;
-        return _json(merged);
-      }
-      return _notFound();
-    }),
-  );
+  return FakeFirestore(documents, requests).api;
 }
-
-Map<String, Object?> _listResponse(
-  Map<String, Map<String, Object?>> store,
-  String collectionId,
-) {
-  final documents = store.entries
-      .where((entry) => entry.key.contains('/documents/$collectionId/'))
-      .map((entry) => entry.value)
-      .toList(growable: false);
-  return <String, Object?>{'documents': documents};
-}
-
-http.Response _json(Map<String, Object?> body) => http.Response(
-  jsonEncode(body),
-  200,
-  headers: const <String, String>{'content-type': 'application/json'},
-);
 
 http.Response _forbidden() => http.Response(
   jsonEncode(<String, Object?>{

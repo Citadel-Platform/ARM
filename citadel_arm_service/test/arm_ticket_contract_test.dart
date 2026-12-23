@@ -68,10 +68,8 @@ void main() {
     // grammar. A builder that starts emitting something the grammar refuses
     // would otherwise only be found by a customer.
     expect(
-      () => decodeArmTicketRecord(
-        jsonDecode(document['ticket'] as String),
-        r'$',
-      ),
+      () =>
+          decodeArmTicketRecord(jsonDecode(document['ticket'] as String), r'$'),
       returnsNormally,
     );
   });

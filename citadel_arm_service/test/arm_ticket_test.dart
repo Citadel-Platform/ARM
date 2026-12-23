@@ -97,21 +97,20 @@ void main() {
         sizeBytes: 81_233,
         storagePath: 'gs://customer-ops-arm-evidence/tickets/ticket_a/a.png',
       );
-      final ArmTicketRecord ticket = _ticket(
-        allowlist: const <String>[],
-      ).copyWith(
-        attachments: const <ArmTicketAttachment>[screenshot],
-        updates: <ArmTicketUpdate>[
-          ArmTicketUpdate(
-            updateId: 'update_a',
-            authorKind: ArmTicketAuthorKind.endUser,
-            authorLabel: 'buyer@example.com',
-            body: 'Here is what I see.',
-            createdAt: DateTime.utc(2026, 8, 31, 3),
+      final ArmTicketRecord ticket = _ticket(allowlist: const <String>[])
+          .copyWith(
             attachments: const <ArmTicketAttachment>[screenshot],
-          ),
-        ],
-      );
+            updates: <ArmTicketUpdate>[
+              ArmTicketUpdate(
+                updateId: 'update_a',
+                authorKind: ArmTicketAuthorKind.endUser,
+                authorLabel: 'buyer@example.com',
+                body: 'Here is what I see.',
+                createdAt: DateTime.utc(2026, 8, 31, 3),
+                attachments: const <ArmTicketAttachment>[screenshot],
+              ),
+            ],
+          );
 
       final ArmTicketRecord view = armPublicTicketView(ticket);
 
@@ -122,7 +121,10 @@ void main() {
       // the only handle a reader needs to ask for a file.
       expect(view.attachments.single.storagePath, isNull);
       expect(view.updates.single.attachments.single.storagePath, isNull);
-      expect(view.updates.single.attachments.single.attachmentId, 'attachment_a');
+      expect(
+        view.updates.single.attachments.single.attachmentId,
+        'attachment_a',
+      );
       // The bucket does not survive being encoded either.
       expect(
         jsonEncode(encodeArmTicketRecord(view)),
@@ -164,8 +166,7 @@ void main() {
       expect(other.reason, isNot(contains('ops@example.com')));
     });
 
-    test('the route mints the id and names the author from the caller',
-        () async {
+    test('the route mints the id and names the author from the caller', () async {
       final repository = _TicketRepository();
       final handler = createArmPrivateServiceHandler(
         service: _service(repository),
@@ -213,10 +214,10 @@ void main() {
       expect(replied.statusCode, 200);
       final Map<String, Object?> updated =
           (jsonDecode(await replied.readAsString())
-              as Map<String, Object?>)['ticket']! as Map<String, Object?>;
+                  as Map<String, Object?>)['ticket']!
+              as Map<String, Object?>;
       final List<Object?> updates = updated['updates']! as List<Object?>;
-      final Map<String, Object?> last =
-          updates.last as Map<String, Object?>;
+      final Map<String, Object?> last = updates.last as Map<String, Object?>;
       expect(last['authorLabel'], 'operator@example.com');
       expect(last['authorKind'], 'operator');
     });
@@ -279,9 +280,8 @@ final class _TicketRepository implements ArmEvidenceRepository {
   Future<ArmTicketPageSlice> listTickets({
     required String projectId,
     required ArmTicketQuery query,
-  }) async => ArmTicketPageSlice(
-    tickets: tickets.values.toList(growable: false),
-  );
+  }) async =>
+      ArmTicketPageSlice(tickets: tickets.values.toList(growable: false));
 
   @override
   Future<ArmTicketRecord?> getTicket({

@@ -59,11 +59,8 @@ Map<String, firestore_api.Value> encodeArmTicketDocumentFields(
 /// Citadel sends messages to.
 const String armAlertingCollectionId = 'armAlerting';
 
-/// Upper bound on documents read from one customer collection for a single
-/// request. ARM evidence written by the SDK carries mixed `timestampValue` and
-/// `stringValue` timestamps, so the boundary cannot be ordered or paged inside
-/// Firestore; it is ordered here instead. The scan is bounded rather than
-/// silently truncated so a collection that outgrows it fails loudly.
+/// About how many documents one list request may read from one collection. A
+/// page whose filter matches little stops here and hands back a token.
 const int armDefaultMaxScanDocuments = 5000;
 
 const int _firestorePageSize = 300;
@@ -99,41 +96,28 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
     required ArmIssueQuery query,
   }) async {
     final target = await _router.resolve(projectId);
-    final documents = await _scanCollection(target, armIssuesCollectionId);
-    final records = <ArmIssueRecord>[];
-    for (final document in documents) {
-      final record = _issueRecord(document);
-      if (record == null) continue;
-      if (query.since != null && record.lastSeenAt.isBefore(query.since!)) {
-        continue;
-      }
+    final page = await _page<ArmIssueRecord>(
+      target: target,
+      collectionId: armIssuesCollectionId,
+      orderField: 'lastSeenAt',
+      since: query.since,
+      cursor: query.cursor,
+      pageSize: query.pageSize,
+      decode: _issueRecord,
+      timestampOf: (record) => record.lastSeenAt,
+      idOf: (record) => record.issueId,
       // One database holds every environment, so a caller asking for one gets
       // one. A record with no environment recorded is excluded from a filtered
       // read rather than included: it predates the tag and calling it the
       // asked-for environment would be a claim nobody made.
-      if (query.environment != null &&
-          record.environment != query.environment) {
-        continue;
-      }
-      records.add(record);
-    }
-    records.sort(
-      (left, right) => _compare(
-        right.lastSeenAt,
-        right.issueId,
-        left.lastSeenAt,
-        left.issueId,
-      ),
+      keep: (record) =>
+          query.environment == null || record.environment == query.environment,
     );
-
-    final page = _slice<ArmIssueRecord>(
-      records: records,
-      cursor: query.cursor,
-      pageSize: query.pageSize,
-      timestampOf: (record) => record.lastSeenAt,
-      idOf: (record) => record.issueId,
+    return ArmIssuePageSlice(
+      issues: page.items,
+      hasMore: page.next != null,
+      nextCursor: page.next,
     );
-    return ArmIssuePageSlice(issues: page.items, hasMore: page.hasMore);
   }
 
   @override
@@ -142,36 +126,29 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
     required ArmCaseQuery query,
   }) async {
     final target = await _router.resolve(projectId);
-    final documents = await _scanCollection(target, armCasesCollectionId);
-    final records = <ArmCaseRecord>[];
-    for (final document in documents) {
-      final record = _caseRecord(document);
-      if (record == null) continue;
-      if (query.since != null && record.createdAt.isBefore(query.since!)) {
-        continue;
-      }
-      if (query.issueId != null && record.issueId != query.issueId) {
-        continue;
-      }
-      if (query.environment != null &&
-          record.environment != query.environment) {
-        continue;
-      }
-      records.add(record);
-    }
-    records.sort(
-      (left, right) =>
-          _compare(right.createdAt, right.caseId, left.createdAt, left.caseId),
-    );
-
-    final page = _slice<ArmCaseRecord>(
-      records: records,
+    final page = await _page<ArmCaseRecord>(
+      target: target,
+      collectionId: armCasesCollectionId,
+      orderField: 'createdAt',
+      since: query.since,
       cursor: query.cursor,
       pageSize: query.pageSize,
+      equals: query.issueId == null
+          ? null
+          : (field: 'issueId', value: query.issueId!),
+      decode: _caseRecord,
       timestampOf: (record) => record.createdAt,
       idOf: (record) => record.caseId,
+      keep: (record) =>
+          (query.issueId == null || record.issueId == query.issueId) &&
+          (query.environment == null ||
+              record.environment == query.environment),
     );
-    return ArmCasePageSlice(cases: page.items, hasMore: page.hasMore);
+    return ArmCasePageSlice(
+      cases: page.items,
+      hasMore: page.next != null,
+      nextCursor: page.next,
+    );
   }
 
   @override
@@ -363,31 +340,24 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
       projectId,
       offering: ArmRoutedOffering.helpdesk,
     );
-    final documents = await _scanCollection(target, manifoldTicketsCollectionId);
-    final records = <ArmTicketRecord>[];
-    for (final document in documents) {
-      final record = _ticketRecord(document);
-      if (record == null) continue;
-      if (query.status != null && record.status != query.status) continue;
-      if (query.issueId != null && record.issueId != query.issueId) continue;
-      records.add(record);
-    }
-    records.sort(
-      (left, right) => _compare(
-        right.updatedAt,
-        right.ticketId,
-        left.updatedAt,
-        left.ticketId,
-      ),
-    );
-    final page = _slice<ArmTicketRecord>(
-      records: records,
+    final page = await _page<ArmTicketRecord>(
+      target: target,
+      collectionId: manifoldTicketsCollectionId,
+      orderField: 'updatedAt',
       cursor: query.cursor,
       pageSize: query.pageSize,
+      decode: _ticketRecord,
       timestampOf: (record) => record.updatedAt,
       idOf: (record) => record.ticketId,
+      keep: (record) =>
+          (query.status == null || record.status == query.status) &&
+          (query.issueId == null || record.issueId == query.issueId),
     );
-    return ArmTicketPageSlice(tickets: page.items, hasMore: page.hasMore);
+    return ArmTicketPageSlice(
+      tickets: page.items,
+      hasMore: page.next != null,
+      nextCursor: page.next,
+    );
   }
 
   @override
@@ -567,36 +537,162 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
     }
   }
 
-  Future<List<firestore_api.Document>> _scanCollection(
-    ArmProjectTarget target,
-    String collectionId,
-  ) async {
-    final documents = <firestore_api.Document>[];
-    String? pageToken;
-    do {
-      final firestore_api.ListDocumentsResponse response;
+  /// One page of a collection, newest first, reading only what the page needs.
+  ///
+  /// This used to read the whole collection for every page, and refused once
+  /// it passed [maxScanDocuments]. Firestore now does the ordering, in two
+  /// queries merged here: ARM writers have stored the ordering field both as a
+  /// timestamp and as an ISO-8601 string, and Firestore sorts the two types
+  /// apart. A range filter selects one type, so each query is one type's
+  /// records in order, on the single-field index every database has.
+  ///
+  /// Filters Firestore is not asked to apply are applied here, so a sparse one
+  /// can read far for few records. Past [maxScanDocuments] reads the page
+  /// stops short and says where to carry on, rather than failing: a caller
+  /// may see a page with fewer records than it asked for, or none, and a
+  /// token. Only a page without a token is the end.
+  Future<_Page<T>> _page<T>({
+    required ArmProjectTarget target,
+    required String collectionId,
+    required String orderField,
+    required ArmPageCursor? cursor,
+    required int pageSize,
+    required T? Function(firestore_api.Document) decode,
+    required DateTime Function(T) timestampOf,
+    required String Function(T) idOf,
+    required bool Function(T) keep,
+    DateTime? since,
+    ({String field, String value})? equals,
+  }) async {
+    // An equality beside the ordering needs a composite index. A client whose
+    // data plane predates it has none: the filter is then applied here.
+    final String indexKey = '${target.documentsRoot}/$collectionId';
+    var pushed = equals != null && !_withoutIndex.contains(indexKey)
+        ? equals
+        : null;
+    while (true) {
       try {
-        response = await _firestoreApi.projects.databases.documents.list(
-          target.documentsRoot,
-          collectionId,
-          pageSize: _firestorePageSize,
-          pageToken: pageToken,
+        return await _readPage<T>(
+          target: target,
+          collectionId: collectionId,
+          orderField: orderField,
+          cursor: cursor,
+          pageSize: pageSize,
+          decode: decode,
+          timestampOf: timestampOf,
+          idOf: idOf,
+          keep: keep,
+          since: since,
+          equals: pushed,
         );
       } on firestore_api.DetailedApiRequestError catch (error) {
+        if (pushed != null && error.status == 400) {
+          _withoutIndex.add(indexKey);
+          pushed = null;
+          continue;
+        }
         throw _upstreamFailure(error);
       }
-      documents.addAll(response.documents ?? const <firestore_api.Document>[]);
-      pageToken = response.nextPageToken;
-      if (documents.length > maxScanDocuments) {
-        throw ArmServiceException(
-          code: ArmServiceErrorCode.failedPrecondition,
-          message:
-              'The $collectionId collection exceeds the $maxScanDocuments '
-              'document scan limit for ${target.customerProjectId}.',
-        );
+    }
+  }
+
+  /// Collections seen to lack the composite index, for this instance's life.
+  final Set<String> _withoutIndex = <String>{};
+
+  Future<_Page<T>> _readPage<T>({
+    required ArmProjectTarget target,
+    required String collectionId,
+    required String orderField,
+    required ArmPageCursor? cursor,
+    required int pageSize,
+    required T? Function(firestore_api.Document) decode,
+    required DateTime Function(T) timestampOf,
+    required String Function(T) idOf,
+    required bool Function(T) keep,
+    required DateTime? since,
+    required ({String field, String value})? equals,
+  }) async {
+    final streams = <_OrderedDocuments>[
+      for (final bool asText in const <bool>[false, true])
+        _OrderedDocuments(
+          firestoreApi: _firestoreApi,
+          parent: target.documentsRoot,
+          collectionId: collectionId,
+          orderField: orderField,
+          asText: asText,
+          since: since,
+          until: cursor?.timestamp,
+          equals: equals,
+          batch: pageSize + 1,
+        ),
+    ];
+    final heads = <({firestore_api.Document document, T record})?>[null, null];
+    final items = <T>[];
+    ArmPageCursor? position = cursor;
+
+    Future<void> advance(int index) async {
+      heads[index] = null;
+      firestore_api.Document? document;
+      while ((document = await streams[index].next()) != null) {
+        final T? record = decode(document!);
+        if (record == null) continue;
+        // The bounds sent to Firestore are inclusive and, for text, only as
+        // fine as a second; the exact ones are applied here.
+        if (cursor != null &&
+            _compare(
+                  timestampOf(record),
+                  idOf(record),
+                  cursor.timestamp,
+                  cursor.documentId,
+                ) >=
+                0) {
+          continue;
+        }
+        if (since != null && timestampOf(record).isBefore(since)) continue;
+        heads[index] = (document: document, record: record);
+        return;
       }
-    } while (pageToken != null && pageToken.isNotEmpty);
-    return documents;
+    }
+
+    await Future.wait(<Future<void>>[advance(0), advance(1)]);
+    while (heads.any((head) => head != null)) {
+      final int newest;
+      if (heads[0] == null) {
+        newest = 1;
+      } else if (heads[1] == null) {
+        newest = 0;
+      } else {
+        newest =
+            _compare(
+                  timestampOf(heads[0]!.record),
+                  idOf(heads[0]!.record),
+                  timestampOf(heads[1]!.record),
+                  idOf(heads[1]!.record),
+                ) >=
+                0
+            ? 0
+            : 1;
+      }
+      final T record = heads[newest]!.record;
+      if (keep(record)) {
+        if (items.length == pageSize) {
+          // There is at least one more, so the page ends at its last record.
+          return _Page<T>(items: items, next: position);
+        }
+        items.add(record);
+      }
+      final int read = streams[0].read + streams[1].read;
+      // Everything up to this record has been answered or filtered out.
+      position = ArmPageCursor(
+        timestamp: timestampOf(record),
+        documentId: idOf(record),
+      );
+      if (read >= maxScanDocuments) {
+        return _Page<T>(items: items, next: position);
+      }
+      await advance(newest);
+    }
+    return _Page<T>(items: items);
   }
 
   ArmServiceException _upstreamFailure(
@@ -742,33 +838,139 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
 }
 
 class _Page<T> {
-  const _Page({required this.items, required this.hasMore});
+  const _Page({required this.items, this.next});
 
   final List<T> items;
-  final bool hasMore;
+
+  /// Where the next page starts; null at the end.
+  final ArmPageCursor? next;
 }
 
-_Page<T> _slice<T>({
-  required List<T> records,
-  required ArmPageCursor? cursor,
-  required int pageSize,
-  required DateTime Function(T) timestampOf,
-  required String Function(T) idOf,
-}) {
-  var start = 0;
-  if (cursor != null) {
-    while (start < records.length) {
-      final record = records[start];
-      start += 1;
-      if (idOf(record) == cursor.documentId &&
-          timestampOf(record).isAtSameMomentAs(cursor.timestamp)) {
-        break;
-      }
-    }
+/// One collection's documents whose [orderField] is of one type, newest first,
+/// fetched in batches as they are asked for.
+class _OrderedDocuments {
+  _OrderedDocuments({
+    required this.firestoreApi,
+    required this.parent,
+    required this.collectionId,
+    required this.orderField,
+    required this.asText,
+    required this.since,
+    required this.until,
+    required this.equals,
+    required this.batch,
+  });
+
+  final firestore_api.FirestoreApi firestoreApi;
+  final String parent;
+  final String collectionId;
+  final String orderField;
+  final bool asText;
+  final DateTime? since;
+  final DateTime? until;
+  final ({String field, String value})? equals;
+  final int batch;
+
+  /// Documents read so far, which is what Firestore bills.
+  int read = 0;
+
+  final List<firestore_api.Document> _buffer = <firestore_api.Document>[];
+  var _index = 0;
+  var _finished = false;
+  firestore_api.Document? _last;
+
+  Future<firestore_api.Document?> next() async {
+    if (_index >= _buffer.length && !_finished) await _fetch();
+    return _index < _buffer.length ? _buffer[_index++] : null;
   }
-  final remaining = start >= records.length ? <T>[] : records.sublist(start);
-  final items = remaining.take(pageSize).toList(growable: false);
-  return _Page<T>(items: items, hasMore: remaining.length > items.length);
+
+  Future<void> _fetch() async {
+    // Later batches grow: a caller still asking is filtering most of it out.
+    final int limit = read == 0
+        ? batch
+        : (read * 2 > _firestorePageSize ? _firestorePageSize : read * 2);
+    final response = await firestoreApi.projects.databases.documents.runQuery(
+      firestore_api.RunQueryRequest(
+        structuredQuery: firestore_api.StructuredQuery(
+          from: <firestore_api.CollectionSelector>[
+            firestore_api.CollectionSelector(collectionId: collectionId),
+          ],
+          where: firestore_api.Filter(
+            compositeFilter: firestore_api.CompositeFilter(
+              op: 'AND',
+              filters: <firestore_api.Filter>[
+                if (equals case final wanted?)
+                  _filter(
+                    wanted.field,
+                    'EQUAL',
+                    firestore_api.Value(stringValue: wanted.value),
+                  ),
+                _filter(orderField, 'GREATER_THAN_OR_EQUAL', _lower()),
+                if (until != null)
+                  _filter(orderField, 'LESS_THAN_OR_EQUAL', _upper(until!)),
+              ],
+            ),
+          ),
+          orderBy: <firestore_api.Order>[
+            firestore_api.Order(
+              field: firestore_api.FieldReference(fieldPath: orderField),
+              direction: 'DESCENDING',
+            ),
+            firestore_api.Order(
+              field: firestore_api.FieldReference(fieldPath: '__name__'),
+              direction: 'DESCENDING',
+            ),
+          ],
+          startAt: _last == null
+              ? null
+              : firestore_api.Cursor(
+                  values: <firestore_api.Value>[
+                    _last!.fields![orderField]!,
+                    firestore_api.Value(referenceValue: _last!.name),
+                  ],
+                  before: false,
+                ),
+          limit: limit,
+        ),
+      ),
+      parent,
+    );
+    _buffer.clear();
+    _index = 0;
+    for (final element in response) {
+      if (element.document case final document?) _buffer.add(document);
+    }
+    read += _buffer.length;
+    if (_buffer.isNotEmpty) _last = _buffer.last;
+    if (_buffer.length < limit) _finished = true;
+  }
+
+  firestore_api.Filter _filter(
+    String field,
+    String op,
+    firestore_api.Value value,
+  ) => firestore_api.Filter(
+    fieldFilter: firestore_api.FieldFilter(
+      field: firestore_api.FieldReference(fieldPath: field),
+      op: op,
+      value: value,
+    ),
+  );
+
+  // Always present: a range filter also restricts the query to its own type.
+  firestore_api.Value _lower() => asText
+      ? firestore_api.Value(stringValue: since == null ? '' : _second(since!))
+      : firestore_api.Value(
+          timestampValue: (since ?? DateTime.utc(1)).toUtc().toIso8601String(),
+        );
+
+  firestore_api.Value _upper(DateTime value) => asText
+      ? firestore_api.Value(stringValue: '${_second(value)}\uf8ff')
+      : firestore_api.Value(timestampValue: value.toUtc().toIso8601String());
+
+  /// `2026-12-23T10:00:00`: writers differ in how many fraction digits follow.
+  static String _second(DateTime value) =>
+      value.toUtc().toIso8601String().substring(0, 19);
 }
 
 int _compare(

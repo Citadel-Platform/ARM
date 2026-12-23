@@ -158,7 +158,10 @@ void main() {
 
       expect(response.statusCode, 200);
       expect(repository.lastSeverityMutation?.severity, ArmSeverity.low);
-      expect(repository.lastSeverityMutation?.updatedBy, 'operator@example.com');
+      expect(
+        repository.lastSeverityMutation?.updatedBy,
+        'operator@example.com',
+      );
       final body =
           jsonDecode(await response.readAsString()) as Map<String, Object?>;
       final record = body['case']! as Map<String, Object?>;
@@ -308,10 +311,9 @@ void main() {
       );
       expect(channel.statusCode, 200);
       expect(repository.lastAlertingWriter, 'operator@example.com');
-      expect(
-        repository.alerting.channels.single.recipients,
-        <String>['ops@example.com'],
-      );
+      expect(repository.alerting.channels.single.recipients, <String>[
+        'ops@example.com',
+      ]);
 
       final policy = await handler(
         Request(
@@ -434,34 +436,36 @@ void main() {
       expect(response.statusCode, 400);
     });
 
-    test('a deployment with no transport says so rather than reporting a send',
-        () async {
-      final repository = _FakeRepository()
-        ..alerting = const ArmAlertingConfiguration(
-          projectId: 'customer-ops',
-          channels: <ArmNotificationChannel>[
-            ArmNotificationChannel(
-              channelId: 'ops_email',
-              displayName: 'Ops',
-              type: ArmChannelType.email,
-              recipients: <String>['ops@example.com'],
+    test(
+      'a deployment with no transport says so rather than reporting a send',
+      () async {
+        final repository = _FakeRepository()
+          ..alerting = const ArmAlertingConfiguration(
+            projectId: 'customer-ops',
+            channels: <ArmNotificationChannel>[
+              ArmNotificationChannel(
+                channelId: 'ops_email',
+                displayName: 'Ops',
+                type: ArmChannelType.email,
+                recipients: <String>['ops@example.com'],
+              ),
+            ],
+          );
+        final handler = _authorizedHandler(repository);
+
+        final response = await handler(
+          Request(
+            'POST',
+            Uri.parse(
+              'http://localhost/v1/projects/customer-ops/arm/alerting/channels/ops_email/test',
             ),
-          ],
-        );
-      final handler = _authorizedHandler(repository);
-
-      final response = await handler(
-        Request(
-          'POST',
-          Uri.parse(
-            'http://localhost/v1/projects/customer-ops/arm/alerting/channels/ops_email/test',
+            headers: const <String, String>{'authorization': 'Bearer oidc'},
           ),
-          headers: const <String, String>{'authorization': 'Bearer oidc'},
-        ),
-      );
+        );
 
-      expect(response.statusCode, 503);
-    });
+        expect(response.statusCode, 503);
+      },
+    );
 
     test('rejects unknown query fields and malformed commands safely', () async {
       final repository = _FakeRepository();
@@ -626,9 +630,7 @@ final class _FakeRepository implements ArmEvidenceRepository {
     required ArmTicketQuery query,
   }) async {
     calls.add('tickets:$projectId');
-    return ArmTicketPageSlice(
-      tickets: tickets.values.toList(growable: false),
-    );
+    return ArmTicketPageSlice(tickets: tickets.values.toList(growable: false));
   }
 
   @override
