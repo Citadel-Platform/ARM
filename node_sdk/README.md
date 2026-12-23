@@ -7,10 +7,12 @@ writes the client's own `citadel-arm`; this package never touches Firestore.
 
 ## Install
 
-From the ARM ingest (not published to npm):
+From the ARM ingest (not published to npm), kept in the client's repository —
+the address serves the latest build, so a lock file that points at it breaks:
 
 ```bash
-npm install https://<arm-ingest>/sdk/v1/arm-node.tgz
+curl -o vendor/arm-node.tgz https://<arm-ingest>/sdk/v1/arm-node.tgz
+npm install ./vendor/arm-node.tgz
 ```
 
 ```js
