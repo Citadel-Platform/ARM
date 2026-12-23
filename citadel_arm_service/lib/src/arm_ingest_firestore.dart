@@ -7,6 +7,7 @@ import 'arm_alert_settings.dart' show ArmAlertTransition;
 import 'arm_ingest.dart';
 import 'arm_private_service.dart';
 import 'arm_project_router.dart';
+import 'arm_retention.dart';
 import 'arm_firestore_repository.dart'
     show encodeArmTicketDocumentFields, manifoldTicketsCollectionId;
 import 'arm_service_models.dart' show ArmServiceErrorCode, ArmTicketRecord;
@@ -36,13 +37,21 @@ final class FirestoreArmIngestKeyRegistry implements ArmIngestKeyRegistry {
   final String _documentsRoot;
   final Duration cacheDuration;
   final DateTime Function() _clock;
-  final Map<String, ({String? key, Set<String>? targets, DateTime expiresAt})> _cache =
-      <String, ({String? key, Set<String>? targets, DateTime expiresAt})>{};
+  final Map<String, _HeldKeys> _cache = <String, _HeldKeys>{};
 
   @override
   Future<bool> verify(String clientId, String key) async {
-    final String? held = (await _read(clientId)).key;
-    return held != null && _constantTimeEquals(held, key);
+    final _HeldKeys held = await _read(clientId);
+    if (held.key case final String current
+        when _constantTimeEquals(armIngestKeyHash(current), armIngestKeyHash(key))) {
+      return true;
+    }
+    // The key before a rotation, until the overlap its owner chose runs out or
+    // they revoke it. The clock decides, not the cache: an overlap ends on time.
+    return held.previousHash != null &&
+        held.previousExpiresAt != null &&
+        held.previousExpiresAt!.isAfter(_clock()) &&
+        _constantTimeEquals(held.previousHash!, armIngestKeyHash(key));
   }
 
   @override
@@ -53,14 +62,12 @@ final class FirestoreArmIngestKeyRegistry implements ArmIngestKeyRegistry {
   /// cached for a minute either way. A rotated key or a removed target
   /// therefore takes up to a minute to stop working, which is the price of not
   /// reading the registry on every capture.
-  Future<({String? key, Set<String>? targets})> _read(String clientId) async {
+  Future<_HeldKeys> _read(String clientId) async {
     final DateTime now = _clock();
-    final cached = _cache[clientId];
-    if (cached != null && cached.expiresAt.isAfter(now)) {
-      return (key: cached.key, targets: cached.targets);
-    }
-    String? held;
-    Set<String>? targets;
+    final _HeldKeys? cached = _cache[clientId];
+    if (cached != null && cached.cachedUntil.isAfter(now)) return cached;
+    Map<String, firestore_api.Value> fields =
+        const <String, firestore_api.Value>{};
     // A direct read of one document, never a scan of every client's: the
     // client id names it.
     try {
@@ -69,11 +76,7 @@ final class FirestoreArmIngestKeyRegistry implements ArmIngestKeyRegistry {
           .databases
           .documents
           .get('$_documentsRoot/$armProjectsCollectionId/$clientId');
-      final String? value = document.fields?['ingestKey']?.stringValue?.trim();
-      held = value == null || value.isEmpty ? null : value;
-      final Map<String, firestore_api.Value>? declared =
-          document.fields?['targets']?.mapValue?.fields;
-      targets = declared?.keys.toSet();
+      fields = document.fields ?? fields;
     } on firestore_api.DetailedApiRequestError catch (error) {
       if (error.status != 404) {
         throw const ArmServiceException(
@@ -83,10 +86,28 @@ final class FirestoreArmIngestKeyRegistry implements ArmIngestKeyRegistry {
         );
       }
     }
-    _cache[clientId] = (key: held, targets: targets, expiresAt: now.add(cacheDuration));
-    return (key: held, targets: targets);
+    final String? value = fields['ingestKey']?.stringValue?.trim();
+    final Map<String, firestore_api.Value>? previous =
+        fields['previousKey']?.mapValue?.fields;
+    return _cache[clientId] = (
+      key: value == null || value.isEmpty ? null : value,
+      previousHash: previous?['hash']?.stringValue,
+      previousExpiresAt: _storedTime(previous?['expiresAt']),
+      targets: fields['targets']?.mapValue?.fields?.keys.toSet(),
+      cachedUntil: now.add(cacheDuration),
+    );
   }
 }
+
+typedef _HeldKeys = ({
+  String? key,
+
+  /// Only its hash is kept once a key has been replaced.
+  String? previousHash,
+  DateTime? previousExpiresAt,
+  Set<String>? targets,
+  DateTime cachedUntil,
+});
 
 /// Compares digests rather than strings, so the time taken says nothing about
 /// how much of a guessed key was right.
@@ -99,6 +120,75 @@ bool _constantTimeEquals(String a, String b) {
   }
   return difference == 0;
 }
+
+/// Where the ingest notes when each key was last used:
+/// `armKeyUse/{armIngestKeyId}` in the client's `citadel-arm`.
+///
+/// The client's database and not the registry, because the ingest is open to
+/// the internet and may only read the registry, which holds every grant. The
+/// document names a key by [armIngestKeyId] and never holds one.
+const String armKeyUseCollectionId = 'armKeyUse';
+
+/// Notes that a key was used, at most once in [every] per key and instance.
+/// Never fails and never waits long: a capture matters and this does not.
+ArmIngestKeyUseRecorder createFirestoreArmKeyUseRecorder({
+  required firestore_api.FirestoreApi firestoreApi,
+  Duration every = const Duration(minutes: 10),
+  Duration timeout = const Duration(seconds: 2),
+}) {
+  final Map<String, DateTime> noted = <String, DateTime>{};
+  return ({
+    required ArmProjectTarget target,
+    required String keyId,
+    required DateTime at,
+  }) async {
+    final String name =
+        '${target.documentsRoot}/$armKeyUseCollectionId/$keyId';
+    final DateTime? last = noted[name];
+    if (last != null && at.difference(last) < every) return;
+    noted[name] = at;
+    try {
+      await firestoreApi.projects.databases.documents
+          .patch(
+            firestore_api.Document(
+              fields: encodeArmFields(<String, dynamic>{'lastUsedAt': at}),
+            ),
+            name,
+            updateMask_fieldPaths: const <String>['lastUsedAt'],
+          )
+          .timeout(timeout);
+    } on Object {
+      noted.remove(name);
+    }
+  };
+}
+
+ArmKeyUseReader createFirestoreArmKeyUseReader({
+  required firestore_api.FirestoreApi firestoreApi,
+  required ArmProjectRouter router,
+}) => (String projectId) async {
+  final ArmProjectTarget target = await router.resolve(projectId);
+  try {
+    final firestore_api.ListDocumentsResponse listed = await firestoreApi
+        .projects
+        .databases
+        .documents
+        .list(target.documentsRoot, armKeyUseCollectionId, pageSize: 300);
+    return <String, DateTime>{
+      for (final firestore_api.Document document
+          in listed.documents ?? const <firestore_api.Document>[])
+        document.name!.split('/').last: ?_storedTime(
+          document.fields?['lastUsedAt'],
+        ),
+    };
+  } on firestore_api.DetailedApiRequestError {
+    throw const ArmServiceException(
+      code: ArmServiceErrorCode.unavailable,
+      message: 'When the ingest keys were last used could not be read.',
+      retryable: true,
+    );
+  }
+};
 
 /// Writes a capture into the client's `citadel-arm` in one transaction.
 ///
@@ -215,7 +305,21 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
             issue.remove(field);
           }
         }
+        final String issueStatus = (existing['status']?.stringValue ?? '')
+            .toLowerCase();
+        final bool ended = issueStatus == 'resolved' || issueStatus == 'closed';
+        final bool evidenceExpired =
+            !ended &&
+            await _evidenceExpired(
+              target: target,
+              transaction: transaction,
+              existing: existing,
+              occurredAt: capture.occurredAt,
+              receivedAt: receivedAt,
+            );
         final ArmAlertTransition transition = _incident(
+          evidenceExpired: evidenceExpired,
+          ended: ended,
           issue: issue,
           existing: existing,
           caseId: caseId,
@@ -236,6 +340,17 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
           // does not.
           'source': capture.source.name,
           'receivedAt': receivedAt,
+          // Something from before the fault was resolved, arriving after. The
+          // fault stays resolved, so its case is filed as closed with it: left
+          // open, nothing would ever close it.
+          if (ended && transition != ArmAlertTransition.opened) ...{
+            'status': 'resolved',
+            'statusUpdatedAt': receivedAt,
+            'statusUpdatedBy': 'citadel_arm_ingest',
+            'statusSource': 'citadel_arm_ingest',
+            armClosedWithIssueField: true,
+            armExpiryField: receivedAt.toUtc().add(armClosedCaseRetention),
+          },
         };
 
         await documents.commit(
@@ -278,6 +393,44 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
     }
   }
 
+  /// Whether a fault that is still marked open has nothing left behind it: its
+  /// latest case was closed and has expired. What happens now is then a return
+  /// and is announced, not one more of something already being looked at.
+  ///
+  /// A case expires no sooner than [armClosedCaseRetention] after it happened,
+  /// so only a fault that has been quiet that long costs the extra read.
+  Future<bool> _evidenceExpired({
+    required ArmProjectTarget target,
+    required String transaction,
+    required Map<String, firestore_api.Value> existing,
+    required DateTime occurredAt,
+    required DateTime receivedAt,
+  }) async {
+    final DateTime? last = _storedTime(existing['lastSeenAt']);
+    final String? caseId = existing['lastCaseId']?.stringValue;
+    if (last == null ||
+        caseId == null ||
+        !occurredAt.isAfter(last) ||
+        receivedAt.difference(last) < armClosedCaseRetention) {
+      return false;
+    }
+    final read = await _firestoreApi.projects.databases.documents.batchGet(
+      firestore_api.BatchGetDocumentsRequest(
+        documents: <String>['${target.documentsRoot}/armCases/$caseId'],
+        transaction: transaction,
+      ),
+      'projects/${target.customerProjectId}/databases/${target.databaseId}',
+    );
+    final firestore_api.Document? document = read
+        .map((element) => element.found)
+        .whereType<firestore_api.Document>()
+        .firstOrNull;
+    if (document == null) return true;
+    // Past its time and not yet deleted, which takes up to a day.
+    final DateTime? expiry = _storedTime(document.fields?[armExpiryField]);
+    return expiry != null && !expiry.isAfter(receivedAt);
+  }
+
   /// Keeps the issue's incident: one run of the fault, from its first capture
   /// until somebody resolves it.
   ///
@@ -293,10 +446,10 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
     required ArmIngestCapture capture,
     required String severity,
     required DateTime receivedAt,
+    required bool ended,
+    required bool evidenceExpired,
   }) {
-    DateTime? time(String field) => DateTime.tryParse(
-      existing[field]?.timestampValue ?? existing[field]?.stringValue ?? '',
-    )?.toUtc();
+    DateTime? time(String field) => _storedTime(existing[field]);
 
     final DateTime? window = time('windowStartedAt');
     final bool sameWindow =
@@ -306,16 +459,15 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
         ? (int.tryParse(existing['windowCount']?.integerValue ?? '') ?? 0) + 1
         : 1;
 
-    final String status = (existing['status']?.stringValue ?? '').toLowerCase();
-    final bool ended = status == 'resolved' || status == 'closed';
     final DateTime? endedAt = time('statusUpdatedAt');
-    final bool returned =
+    final bool reopened =
         ended && (endedAt == null || capture.occurredAt.isAfter(endedAt));
+    final bool returned = reopened || evidenceExpired;
     if (count == 0 || returned) {
       issue['incidentId'] = caseId;
       issue['incidentKind'] = returned ? 'returned' : 'new';
       issue['incidentStartedAt'] = receivedAt;
-      if (returned) {
+      if (reopened) {
         issue['status'] = 'open';
         issue['statusUpdatedAt'] = receivedAt;
         issue['statusUpdatedBy'] = 'citadel_arm_ingest';
@@ -380,6 +532,10 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
     );
   }
 }
+
+DateTime? _storedTime(firestore_api.Value? value) => DateTime.tryParse(
+  value?.timestampValue ?? value?.stringValue ?? '',
+)?.toUtc();
 
 /// A field name as an update-mask path. Plain identifiers go bare; anything
 /// else is backquoted, as Firestore requires.

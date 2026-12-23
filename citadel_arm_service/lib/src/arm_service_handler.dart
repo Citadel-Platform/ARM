@@ -261,6 +261,16 @@ Handler createArmPrivateServiceHandler({
             'projectId': route.projectId,
             ...encodeArmChannelTestOutcome(outcome),
           });
+        case ArmPrivateOperation.readKeyUse:
+          return _jsonResponse(200, <String, Object?>{
+            'requestId': requestId,
+            'projectId': route.projectId,
+            'lastUsedAt': <String, Object?>{
+              for (final MapEntry<String, DateTime> use
+                  in (await service.keyUse(route.projectId)).entries)
+                use.key: use.value.toUtc().toIso8601String(),
+            },
+          });
         case ArmPrivateOperation.readAlertSettings:
           return _jsonResponse(200, <String, Object?>{
             'requestId': requestId,
@@ -476,6 +486,14 @@ _ArmRoute _route(Request request) {
       operation: ArmPrivateOperation.updateCaseStatus,
       projectId: projectId,
       resourceId: _resourceId(segments[5], 'caseId'),
+    );
+  }
+  if (request.method == 'GET' &&
+      segments.length == 5 &&
+      resource == 'key-use') {
+    return _ArmRoute(
+      operation: ArmPrivateOperation.readKeyUse,
+      projectId: projectId,
     );
   }
   if (request.method == 'GET' &&

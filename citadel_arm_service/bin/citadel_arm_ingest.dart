@@ -43,6 +43,7 @@ Future<void> main() async {
       registryDatabaseId: registryDatabaseId,
     ),
     store: FirestoreArmIngestStore(firestoreApi: firestoreApi),
+    keyUse: createFirestoreArmKeyUseRecorder(firestoreApi: firestoreApi),
     rateLimiter: ArmIngestRateLimiter(capturesPerMinute: perMinute),
     // Only says that a fault changed. Whether anybody hears of it is the
     // evidence service's to decide; this identity reads no alert rules.

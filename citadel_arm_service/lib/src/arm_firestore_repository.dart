@@ -5,6 +5,7 @@ import 'package:googleapis/firestore/v1.dart' as firestore_api;
 import 'arm_private_service.dart';
 import 'arm_service_json.dart';
 import 'arm_project_router.dart';
+import 'arm_retention.dart';
 import 'arm_service_models.dart';
 
 const String armIssuesCollectionId = 'armIssues';
@@ -189,12 +190,13 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
   }) async {
     final target = await _router.resolve(projectId);
     final name = '${target.documentsRoot}/$armIssuesCollectionId/$issueId';
+    final DateTime now = _clock().toUtc();
     final updated = await _patchStatus(
       name: name,
       fields: <String, firestore_api.Value>{
         'status': firestore_api.Value(stringValue: mutation.status.name),
         'statusUpdatedAt': firestore_api.Value(
-          timestampValue: _clock().toIso8601String(),
+          timestampValue: now.toIso8601String(),
         ),
         'statusUpdatedBy': firestore_api.Value(stringValue: mutation.updatedBy),
         'statusSource': firestore_api.Value(stringValue: mutation.statusSource),
@@ -210,7 +212,161 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
         message: 'The updated ARM issue document is not readable.',
       );
     }
+    // After the issue, never before: a capture that lands in between sees the
+    // new status and files its case accordingly.
+    await _settleCases(target, issueId, mutation, now);
     return record;
+  }
+
+  /// Closes a fault's untouched cases with it, or reopens those that were.
+  ///
+  /// A case nobody picked up has no life apart from its fault: left open, it
+  /// would outlive the fault for ever, and a busy client's evidence would never
+  /// age out. One somebody acknowledged, is triaging or is monitoring is being
+  /// worked on by itself and is left alone.
+  ///
+  /// Safe to repeat, which is how an interrupted one is finished.
+  Future<void> _settleCases(
+    ArmProjectTarget target,
+    String issueId,
+    ArmIssueStatusMutation mutation,
+    DateTime now,
+  ) async {
+    final bool closing = armIssueStatusIsClosed(mutation.status);
+    firestore_api.Filter equal(String field, firestore_api.Value value) =>
+        firestore_api.Filter(
+          fieldFilter: firestore_api.FieldFilter(
+            field: firestore_api.FieldReference(fieldPath: field),
+            op: 'EQUAL',
+            value: value,
+          ),
+        );
+    final firestore_api.Filter ofIssue = equal(
+      'issueId',
+      firestore_api.Value(stringValue: issueId),
+    );
+    final Map<String, firestore_api.Value> fields = closing
+        ? <String, firestore_api.Value>{
+            'status': firestore_api.Value(
+              stringValue: ArmCaseStatus.resolved.name,
+            ),
+            armClosedWithIssueField: firestore_api.Value(booleanValue: true),
+            armExpiryField: firestore_api.Value(
+              timestampValue: now.add(armClosedCaseRetention).toIso8601String(),
+            ),
+          }
+        : <String, firestore_api.Value>{
+            'status': firestore_api.Value(
+              stringValue: _caseStatusWireName(ArmCaseStatus.newCase),
+            ),
+          };
+    fields.addAll(<String, firestore_api.Value>{
+      'statusUpdatedAt': firestore_api.Value(
+        timestampValue: now.toIso8601String(),
+      ),
+      'statusUpdatedBy': firestore_api.Value(stringValue: mutation.updatedBy),
+      'statusSource': firestore_api.Value(stringValue: mutation.statusSource),
+    });
+    final documents = _firestoreApi.projects.databases.documents;
+    try {
+      String? after;
+      while (true) {
+        final List<firestore_api.Document> page =
+            <firestore_api.RunQueryResponseElement>[
+                  ...await documents.runQuery(
+                    firestore_api.RunQueryRequest(
+                      structuredQuery: firestore_api.StructuredQuery(
+                        select: firestore_api.Projection(
+                          fields: <firestore_api.FieldReference>[
+                            firestore_api.FieldReference(fieldPath: 'status'),
+                          ],
+                        ),
+                        from: <firestore_api.CollectionSelector>[
+                          firestore_api.CollectionSelector(
+                            collectionId: armCasesCollectionId,
+                          ),
+                        ],
+                        // Equalities alone need no composite index.
+                        where: closing
+                            ? ofIssue
+                            : firestore_api.Filter(
+                                compositeFilter: firestore_api.CompositeFilter(
+                                  op: 'AND',
+                                  filters: <firestore_api.Filter>[
+                                    ofIssue,
+                                    equal(
+                                      armClosedWithIssueField,
+                                      firestore_api.Value(booleanValue: true),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                        orderBy: <firestore_api.Order>[
+                          firestore_api.Order(
+                            field: firestore_api.FieldReference(
+                              fieldPath: '__name__',
+                            ),
+                          ),
+                        ],
+                        startAt: after == null
+                            ? null
+                            : firestore_api.Cursor(
+                                before: false,
+                                values: <firestore_api.Value>[
+                                  firestore_api.Value(referenceValue: after),
+                                ],
+                              ),
+                        limit: _firestorePageSize,
+                      ),
+                    ),
+                    target.documentsRoot,
+                  ),
+                ]
+                .map((element) => element.document)
+                .whereType<firestore_api.Document>()
+                .toList(growable: false);
+        final List<firestore_api.Write> writes = <firestore_api.Write>[
+          for (final firestore_api.Document document in page)
+            if (!closing ||
+                (_caseStatus(document.fields?['status']) ??
+                        ArmCaseStatus.newCase) ==
+                    ArmCaseStatus.newCase)
+              firestore_api.Write(
+                update: firestore_api.Document(
+                  name: document.name,
+                  fields: fields,
+                ),
+                // Named and absent is removed, which is what a reopened case
+                // needs of its expiry.
+                updateMask: firestore_api.DocumentMask(
+                  fieldPaths: <String>{
+                    ...fields.keys,
+                    armClosedWithIssueField,
+                    armExpiryField,
+                  }.toList(growable: false),
+                ),
+                currentDocument: firestore_api.Precondition(exists: true),
+              ),
+        ];
+        if (writes.isNotEmpty) {
+          await documents.commit(
+            firestore_api.CommitRequest(writes: writes),
+            'projects/${target.customerProjectId}/databases/${target.databaseId}',
+          );
+        }
+        if (page.length < _firestorePageSize) return;
+        after = page.last.name;
+      }
+    } on firestore_api.DetailedApiRequestError {
+      throw ArmServiceException(
+        code: ArmServiceErrorCode.unavailable,
+        message:
+            'The fault was updated, but not all of its cases were '
+            '${closing ? 'closed' : 'reopened'} with it. Set the status again '
+            'to finish.',
+        retryable: true,
+      );
+    }
   }
 
   @override
@@ -221,14 +377,22 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
   }) async {
     final target = await _router.resolve(projectId);
     final name = '${target.documentsRoot}/$armCasesCollectionId/$caseId';
+    final DateTime now = _clock().toUtc();
     final updated = await _patchStatus(
       name: name,
+      // Set by itself, whatever its fault did: reopening the fault later does
+      // not touch it. An open case has no expiry to carry.
+      cleared: const <String>[armClosedWithIssueField, armExpiryField],
       fields: <String, firestore_api.Value>{
+        if (armCaseStatusIsClosed(mutation.status))
+          armExpiryField: firestore_api.Value(
+            timestampValue: now.add(armClosedCaseRetention).toIso8601String(),
+          ),
         'status': firestore_api.Value(
           stringValue: _caseStatusWireName(mutation.status),
         ),
         'statusUpdatedAt': firestore_api.Value(
-          timestampValue: _clock().toIso8601String(),
+          timestampValue: now.toIso8601String(),
         ),
         'statusUpdatedBy': firestore_api.Value(stringValue: mutation.updatedBy),
         'statusSource': firestore_api.Value(stringValue: mutation.statusSource),
@@ -510,12 +674,18 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
   Future<firestore_api.Document?> _patchStatus({
     required String name,
     required Map<String, firestore_api.Value> fields,
+
+    /// Removed from the document unless [fields] sets them.
+    List<String> cleared = const <String>[],
   }) async {
     try {
       return await _firestoreApi.projects.databases.documents.patch(
         firestore_api.Document(name: name, fields: fields),
         name,
-        updateMask_fieldPaths: fields.keys.toList(growable: false),
+        updateMask_fieldPaths: <String>{
+          ...fields.keys,
+          ...cleared,
+        }.toList(growable: false),
         currentDocument_exists: true,
       );
     } on firestore_api.DetailedApiRequestError catch (error) {

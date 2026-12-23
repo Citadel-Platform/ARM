@@ -502,6 +502,22 @@ abstract interface class ArmIngestKeyRegistry {
   Future<Set<String>?> targetsOf(String clientId);
 }
 
+/// A key as it is compared and, once replaced, stored.
+String armIngestKeyHash(String key) =>
+    sha256.convert(utf8.encode(key)).toString();
+
+/// Names a key without being any use as one. The Platform API derives the
+/// same id, so a last use is matched to the key it was of.
+String armIngestKeyId(String key) => armIngestKeyHash(key).substring(0, 16);
+
+/// Notes that a client's key was just used to send something.
+typedef ArmIngestKeyUseRecorder =
+    Future<void> Function({
+      required ArmProjectTarget target,
+      required String keyId,
+      required DateTime at,
+    });
+
 /// What one capture came to.
 final class ArmIngestOutcome {
   const ArmIngestOutcome({
@@ -584,8 +600,10 @@ final class ArmIngestService {
     required ArmIngestStore store,
     required ArmIngestRateLimiter rateLimiter,
     ArmAlertSignal? alerts,
+    ArmIngestKeyUseRecorder? keyUse,
     DateTime Function()? clock,
   }) : _alerts = alerts,
+       _keyUse = keyUse,
        _keys = keys,
        _router = router,
        _store = store,
@@ -594,6 +612,7 @@ final class ArmIngestService {
 
   /// Absent where nobody is to be told: the local ingest, and tests.
   final ArmAlertSignal? _alerts;
+  final ArmIngestKeyUseRecorder? _keyUse;
   final ArmIngestKeyRegistry _keys;
   final ArmProjectRouter _router;
   final ArmIngestStore _store;
@@ -665,8 +684,28 @@ final class ArmIngestService {
         throw _rejectionFor(error);
       }
     }
-    await _signal(client, outcomes);
+    await Future.wait(<Future<void>>[
+      _signal(client, outcomes),
+      ?_keyUse?.call(target: target, keyId: armIngestKeyId(presented), at: now),
+    ]);
     return outcomes;
+  }
+
+  /// A key used for something other than a capture: a ticket, or an exporter
+  /// with nothing to report. A site whose only traffic is that still stops
+  /// working when its key is revoked.
+  Future<void> _noteKeyUse(String client, String key) async {
+    final ArmIngestKeyUseRecorder? note = _keyUse;
+    if (note == null) return;
+    try {
+      await note(
+        target: await _router.resolve(client),
+        keyId: armIngestKeyId(key),
+        at: _clock(),
+      );
+    } on ArmServiceException {
+      return;
+    }
   }
 
   /// Queues a look at each fault these captures touched, once all of them are
@@ -805,6 +844,7 @@ final class ArmIngestService {
     }
     try {
       final bool duplicate = await _store.openTicket(target: target, ticket: draft);
+      await _noteKeyUse(client, presented);
       return (ticketId: draft.ticketId, duplicate: duplicate);
     } on ArmServiceException catch (error) {
       throw _rejectionFor(error);
@@ -833,6 +873,7 @@ final class ArmIngestService {
           'The client ID and ARM ingest key do not match a client.',
         );
       }
+      await _noteKeyUse(client, presented);
       return 0;
     }
     var accepted = 0;

@@ -59,6 +59,7 @@ enum ArmPrivateOperation {
   writeAlertSettings,
   readChannelSecret,
   rotateChannelSecret,
+  readKeyUse,
 }
 
 enum ArmServiceErrorCode {

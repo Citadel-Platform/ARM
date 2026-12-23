@@ -23,6 +23,7 @@ import 'arm_alert_transports.dart';
 import 'arm_firestore_repository.dart';
 import 'arm_private_service.dart';
 import 'arm_project_router.dart';
+import 'arm_retention.dart';
 import 'arm_service_json.dart';
 import 'arm_service_models.dart';
 
@@ -132,6 +133,14 @@ final class ArmAlerting {
         final Map<String, Object?> json => ArmAlertState.fromJson(json),
         null => null,
       };
+      // A record gone is a record that was resolved and expired. Nothing has
+      // happened since, or it would have fired again; somebody changing the
+      // fault's status is not news.
+      if (payload == null &&
+          _clock().difference(subject.issue.lastSeenAt) >= armAlertRetention) {
+        await _commit(transaction, const <firestore_api.Write>[], attempt);
+        return _skipped('nothing has happened since its alert expired');
+      }
       final DateTime? resolvedAt = payload?['status'] == 'resolved'
           ? DateTime.tryParse('${payload!['resolvedAt']}') ??
                 DateTime.tryParse('${payload['lastSeenAt']}')
@@ -223,7 +232,15 @@ final class ArmAlerting {
             ),
             'payload': _text(jsonEncode(nextPayload)),
             if (next != null) 'armState': _text(jsonEncode(next.toJson())),
-          }, masked: true),
+            // Only a closed alert expires. Firing again takes it off in the
+            // same write.
+            if (nextPayload['status'] == 'resolved')
+              armExpiryField: _time(
+                (DateTime.tryParse('${nextPayload['resolvedAt']}') ?? now).add(
+                  armAlertRetention,
+                ),
+              ),
+          }, masked: true, cleared: const <String>[armExpiryField]),
         );
       }
       final String? committed = await _commit(transaction, writes, attempt);
@@ -907,10 +924,13 @@ final class ArmAlerting {
     String name,
     Map<String, firestore_api.Value> fields, {
     bool masked = false,
+    List<String> cleared = const <String>[],
   }) => firestore_api.Write(
     update: firestore_api.Document(name: name, fields: fields),
     updateMask: masked
-        ? firestore_api.DocumentMask(fieldPaths: fields.keys.toList())
+        ? firestore_api.DocumentMask(
+            fieldPaths: <String>{...fields.keys, ...cleared}.toList(),
+          )
         : null,
   );
 
@@ -1041,6 +1061,7 @@ final class _Delivery {
     'alertId': _text(alertId),
     'outcome': _text(outcome),
     'attemptedAt': _time(attemptedAt ?? createdAt),
+    armExpiryField: _time((attemptedAt ?? createdAt).add(armDeliveryRetention)),
     'payload': _text(
       jsonEncode(<String, Object?>{
         'deliveryId': deliveryId,

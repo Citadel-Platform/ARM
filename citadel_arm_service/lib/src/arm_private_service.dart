@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'arm_alert_settings.dart';
 import 'arm_service_json.dart';
+import 'arm_retention.dart';
 import 'arm_service_models.dart';
 
 abstract interface class ArmEvidenceRepository {
@@ -96,18 +97,29 @@ final class ArmServiceException implements Exception {
   final Map<String, String> details;
 }
 
+/// When each of a client's ingest keys was last used, by key id.
+typedef ArmKeyUseReader =
+    Future<Map<String, DateTime>> Function(String projectId);
+
 final class ArmPrivateService {
   ArmPrivateService({
     required ArmEvidenceRepository repository,
     ArmChannelSender? channelSender,
     ArmAlertSignal? alerts,
+    ArmKeyUseReader? keyUse,
     DateTime Function()? clock,
     String Function()? generateId,
   }) : _repository = repository,
+       _keyUse = keyUse,
        _sender = channelSender,
        _alerts = alerts,
        _clock = clock ?? _utcNow,
        _generateId = generateId ?? _randomResourceId;
+
+  final ArmKeyUseReader? _keyUse;
+
+  Future<Map<String, DateTime>> keyUse(String projectId) async =>
+      await _keyUse?.call(_projectId(projectId)) ?? const <String, DateTime>{};
 
   static DateTime _utcNow() => DateTime.now().toUtc();
 
@@ -205,7 +217,7 @@ final class ArmPrivateService {
     if (detail == null) {
       throw const ArmServiceException(
         code: ArmServiceErrorCode.notFound,
-        message: 'ARM case was not found.',
+        message: 'ARM case was not found. $armExpiredCaseNote',
       );
     }
     final caseRecord = _validatedCase(detail.caseRecord);
@@ -288,7 +300,7 @@ final class ArmPrivateService {
     if (updated == null) {
       throw const ArmServiceException(
         code: ArmServiceErrorCode.notFound,
-        message: 'ARM case was not found.',
+        message: 'ARM case was not found. $armExpiredCaseNote',
       );
     }
     final validated = _validatedCase(updated);
@@ -326,7 +338,7 @@ final class ArmPrivateService {
     if (updated == null) {
       throw const ArmServiceException(
         code: ArmServiceErrorCode.notFound,
-        message: 'ARM case was not found.',
+        message: 'ARM case was not found. $armExpiredCaseNote',
       );
     }
     final validated = _validatedCase(updated);

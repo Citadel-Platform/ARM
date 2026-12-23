@@ -73,6 +73,10 @@ Future<void> main() async {
   final service = ArmPrivateService(
     channelSender: alerting.testChannel,
     alerts: ArmAlertSignal(settings: alertSettings, queue: alertQueue),
+    keyUse: createFirestoreArmKeyUseReader(
+      firestoreApi: firestoreApi,
+      router: router,
+    ),
     repository: FirestoreArmEvidenceRepository(
       firestoreApi: firestoreApi,
       router: router,
