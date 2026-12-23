@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:arm_tooling_core/arm_tooling_core.dart' as core;
 import 'package:arm_tooling_core/arm_tooling_core.dart'
@@ -530,6 +531,21 @@ void main() {
         ),
       );
       expect(again.statusCode, 304);
+      final Response small = await withAssets(
+        Request(
+          'GET',
+          Uri.parse('http://x/sdk/v1/arm.js'),
+          headers: <String, String>{'accept-encoding': 'gzip, br'},
+        ),
+      );
+      expect(small.headers['content-encoding'], 'gzip');
+      expect(small.headers['vary'], 'accept-encoding');
+      expect(
+        utf8.decode(
+          gzip.decode(await small.read().expand((List<int> b) => b).toList()),
+        ),
+        'window.x=1;',
+      );
       final Response missing = await handler(
         Request('GET', Uri.parse('http://x/sdk/v1/arm.js')),
       );

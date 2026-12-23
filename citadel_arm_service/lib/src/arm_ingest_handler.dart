@@ -36,10 +36,10 @@ final class ArmSdkAssets {
       ? 'application/zip'
       : 'application/javascript; charset=utf-8';
 
-  final Map<String, ({List<int> bytes, String etag})> _files;
+  final Map<String, ({List<int> bytes, List<int> gzipped, String etag})> _files;
 
   static ArmSdkAssets load(Directory directory) => ArmSdkAssets._(
-    <String, ({List<int> bytes, String etag})>{
+    <String, ({List<int> bytes, List<int> gzipped, String etag})>{
       for (final String name in names)
         if (File('${directory.path}/$name').existsSync())
           name: _asset(File('${directory.path}/$name').readAsBytesSync()),
@@ -47,18 +47,20 @@ final class ArmSdkAssets {
   );
 
   factory ArmSdkAssets.fromMap(Map<String, String> sources) => ArmSdkAssets._(
-    <String, ({List<int> bytes, String etag})>{
+    <String, ({List<int> bytes, List<int> gzipped, String etag})>{
       for (final MapEntry<String, String> e in sources.entries)
         e.key: _asset(utf8.encode(e.value)),
     },
   );
 
-  static ({List<int> bytes, String etag}) _asset(List<int> bytes) =>
-      (bytes: bytes, etag: '"${sha256.convert(bytes).toString().substring(0, 16)}"');
+  static ({List<int> bytes, List<int> gzipped, String etag}) _asset(List<int> bytes) =>
+      // Compressed once: Cloud Run compresses nothing by itself, and every new
+      // visitor of every client site downloads these.
+      (bytes: bytes, gzipped: gzip.encode(bytes), etag: '"${sha256.convert(bytes).toString().substring(0, 16)}"');
 
   bool get isEmpty => _files.isEmpty;
   Iterable<String> get loaded => _files.keys;
-  ({List<int> bytes, String etag})? operator [](String name) => _files[name];
+  ({List<int> bytes, List<int> gzipped, String etag})? operator [](String name) => _files[name];
 }
 
 /// The public HTTP face of the ARM ingest.
@@ -121,22 +123,33 @@ Future<Response> _route(
         requestId,
       );
     }
+    final bool compressed = path[2].endsWith('.js') &&
+        (request.headers['accept-encoding'] ?? '').contains('gzip');
+    final String etag = compressed
+        ? asset.etag.replaceFirst(RegExp(r'"$'), '-gz"')
+        : asset.etag;
     final Map<String, String> headers = <String, String>{
+      if (compressed) 'content-encoding': 'gzip',
+      'vary': 'accept-encoding',
       'content-type': ArmSdkAssets.contentTypeOf(path[2]),
       if (!path[2].endsWith('.js'))
         'content-disposition': 'attachment; filename="${path[2]}"',
       // An hour, then revalidated: every page view of every client site asks,
       // and a fix should not take days to reach them.
       'cache-control': 'public, max-age=3600',
-      'etag': asset.etag,
+      'etag': etag,
       'x-content-type-options': 'nosniff',
       'cross-origin-resource-policy': 'cross-origin',
     };
-    if (request.headers['if-none-match'] == asset.etag) {
+    if (request.headers['if-none-match'] == etag) {
       return Response(304, headers: headers);
     }
     return Response.ok(
-      request.method == 'HEAD' ? null : asset.bytes,
+      request.method == 'HEAD'
+          ? null
+          : compressed
+          ? asset.gzipped
+          : asset.bytes,
       headers: headers,
     );
   }

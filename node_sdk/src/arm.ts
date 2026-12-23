@@ -18,7 +18,7 @@ import { buildArmFingerprint, sanitizeArmMap } from '@citadel/arm-contract';
  * bounded request per batch, never a blocked handler.
  */
 
-export const armNodeVersion = '0.1.0';
+export const armNodeVersion = '0.1.1';
 
 export type ArmSeverity = 'info' | 'low' | 'moderate' | 'serious' | 'critical';
 
@@ -74,6 +74,11 @@ export interface RequestContext {
   path?: string;
   status?: number;
   durationMs?: number;
+  /**
+   * The visit the request belongs to, from `arm-web`'s `X-Citadel-Session`
+   * header (`data-link-server="true"`). It is random, and the only header read.
+   */
+  sessionId?: string;
 }
 
 export interface ArmCapture {
@@ -106,7 +111,7 @@ const requestTimeoutMs = 5_000;
 
 export class ArmNode {
   readonly options: ArmNodeOptions;
-  /** One per process: a server has no visitor session, and the ingest wants an id. */
+  /** Stands in for the session when a capture belongs to no visit: the ingest wants an id. */
   readonly processId = `proc-${randomUUID()}`;
   /** The root as given and as resolved, longest first. */
   private readonly roots: string[];
@@ -239,7 +244,7 @@ export class ArmNode {
         message: parts.message,
         errorType: parts.type,
         stackTrace: stack,
-        sessionId: this.processId,
+        sessionId: input.request?.sessionId ?? this.processId,
         handled: input.handled,
         context: sanitizeArmMap(context) ?? {},
         tags:

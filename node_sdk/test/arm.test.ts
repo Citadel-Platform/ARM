@@ -240,3 +240,13 @@ test('a quiet process exits on its own: the flush timer holds nothing open', asy
   assert.equal(result.code, 0);
   assert.ok(result.ms < 3000);
 });
+
+test('a request that names its visit is captured under that session; anything else is not believed', async () => {
+  const { sessionOf } = await import('../src/frameworks.js');
+  const id = '7b7c503d-a928-44e1-9e36-e79aba3a957c';
+  assert.equal(sessionOf({ 'x-citadel-session': id }), id);
+  assert.equal(sessionOf(new Headers({ 'X-Citadel-Session': id })), id);
+  for (const bad of [undefined, null, {}, { 'x-citadel-session': '<script>' }, { 'x-citadel-session': [id, id] }]) {
+    assert.equal(sessionOf(bad), undefined);
+  }
+});

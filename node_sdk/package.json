@@ -1,6 +1,6 @@
 {
   "name": "@citadel/arm-node",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ARM for Node servers: uncaught exceptions and rejections, 5xx and slow requests, with Express, Fastify and Next.js hooks, sent to Citadel's shared ARM ingest.",
   "license": "UNLICENSED",
   "type": "module",

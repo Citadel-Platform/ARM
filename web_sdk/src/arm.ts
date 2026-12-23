@@ -5,6 +5,7 @@ import {
   type NetworkRecord,
   randomId,
   sanitizeUrl,
+  scrubPersonal,
   type Transport,
 } from '@citadel/core-web';
 
@@ -25,7 +26,7 @@ import { TicketPrompt } from './ticket_prompt.js';
  * on this page before sending it — the Flutter SDK's suppression, same window.
  */
 
-export const armWebVersion = '0.1.0';
+export const armWebVersion = '0.1.1';
 
 export type ArmSeverity = 'info' | 'low' | 'moderate' | 'serious' | 'critical';
 
@@ -47,6 +48,19 @@ export interface ArmWebOptions {
    * project's Manifold helpdesk is on. Default false.
    */
   ticketPrompt?: boolean;
+  /**
+   * `gated`: nothing is captured, and no id is written, until the page calls
+   * `consent.grant()`. Set it whenever the site has a consent banner — also
+   * when Conduit's tag on the same page already says so, because this script
+   * runs first. Default: capture from load.
+   */
+  consentMode?: 'immediate' | 'gated';
+  /**
+   * Send the visit's session id with the page's requests to its own origin, so
+   * errors `@citadel/arm-node` reports from the server name the same session.
+   * Default false.
+   */
+  linkServer?: boolean;
   /** Capture uncaught errors, rejections, failed requests and resources. Default true. */
   autocapture?: boolean;
   /** Most captures one page load sends. Default 30: a loop that throws is one fault. */
@@ -85,6 +99,25 @@ export interface ArmCapture {
   breadcrumbs: ReturnType<CitadelCore['breadcrumbs']['snapshot']>;
 }
 
+interface CaptureInput {
+  message: string;
+  errorType: string;
+  errorName?: string;
+  stackTrace: string;
+  feature: string;
+  operation: string;
+  severity: ArmSeverity;
+  category: string;
+  handled: boolean;
+  tags: Record<string, unknown>;
+}
+
+/** Errors the install tag kept while this script was on its way. */
+interface EarlyErrors {
+  q: Event[];
+  h: (event: Event) => void;
+}
+
 /** A repeat of one fingerprint inside this window is counted, not sent (Flutter's rule). */
 const duplicateWindowMs = 60_000;
 
@@ -95,6 +128,7 @@ export class ArmWeb {
   private readonly seen = new Map<string, { at: number; suppressed: number }>();
   private sentThisPage = 0;
   private capturing = false;
+  private readonly waiting: CaptureInput[] = [];
   private readonly ticketPrompt: TicketPrompt | null;
 
   constructor(options: ArmWebOptions) {
@@ -102,6 +136,8 @@ export class ArmWeb {
     const coreOptions: Parameters<typeof getCore>[0] = {};
     if (options.release !== undefined) coreOptions.release = options.release;
     if (options.environment !== undefined) coreOptions.environment = options.environment;
+    if (options.consentMode === 'gated') coreOptions.consentMode = 'gated';
+    if (options.linkServer === true) coreOptions.linkServer = true;
     this.core = getCore(coreOptions);
     this.core.registerProduct('arm', armWebVersion);
     const url = joinUrl(options.ingestUrl, 'v1/captures');
@@ -131,6 +167,10 @@ export class ArmWeb {
             fetchImpl: options.fetchImpl ?? globalThis.fetch.bind(globalThis),
           })
         : null;
+    this.core.consent.subscribe((snapshot) => {
+      const held = this.waiting.splice(0);
+      if (snapshot.canCollect) for (const input of held) this.capture(input);
+    });
     if (options.autocapture !== false) this.install();
   }
 
@@ -164,24 +204,21 @@ export class ArmWeb {
 
   // ---------------------------------------------------------------- capture
 
-  private capture(input: {
-    message: string;
-    errorType: string;
-    errorName?: string;
-    stackTrace: string;
-    feature: string;
-    operation: string;
-    severity: ArmSeverity;
-    category: string;
-    handled: boolean;
-    tags: Record<string, unknown>;
-  }): string | null {
+  private capture(input: CaptureInput): string | null {
     // An error thrown while reporting an error must not report itself.
     if (this.capturing) return null;
     this.capturing = true;
     try {
       const identity = this.core.currentIdentity();
-      if (identity === null) return null;
+      if (identity === null) {
+        // A visitor who agreed on an earlier page, on a page whose banner has
+        // not said so yet: wait for it. Anybody else's error is not kept.
+        const consent = this.core.consent;
+        if (consent.snapshot().suppressedBy === 'consent_pending' && consent.grantedBefore && this.waiting.length < 10) {
+          this.waiting.push(input);
+        }
+        return null;
+      }
       if (this.sentThisPage >= (this.options.maxCapturesPerPage ?? 30)) return null;
 
       const key = buildArmFingerprint({
@@ -211,9 +248,9 @@ export class ArmWeb {
         category: input.category,
         feature: input.feature,
         operation: input.operation,
-        message: scrubStack(input.message),
+        message: scrubPersonal(scrubStack(input.message)),
         errorType: input.errorType,
-        stackTrace: scrubStack(input.stackTrace),
+        stackTrace: scrubPersonal(scrubStack(input.stackTrace)),
         sessionId: identity.sessionId,
         handled: input.handled,
         context: {
@@ -256,9 +293,7 @@ export class ArmWeb {
     const win = globalThis as unknown as Window;
     if (typeof win.addEventListener !== 'function') return;
 
-    win.addEventListener(
-      'error',
-      (event: Event) => {
+    const onError = (event: Event): void => {
         const target = event.target;
         if (target !== null && target !== win && target instanceof Element) {
           this.onResourceError(target);
@@ -284,11 +319,10 @@ export class ArmWeb {
           handled: false,
           tags: {},
         });
-      },
-      { capture: true },
-    );
+    };
+    win.addEventListener('error', onError, { capture: true });
 
-    win.addEventListener('unhandledrejection', (event: Event) => {
+    const onRejection = (event: Event): void => {
       const parts = describe((event as PromiseRejectionEvent).reason);
       this.capture({
         message: parts.message,
@@ -302,7 +336,17 @@ export class ArmWeb {
         handled: false,
         tags: {},
       });
-    });
+    };
+    win.addEventListener('unhandledrejection', onRejection);
+
+    // The tag loads this script without holding the page up, and keeps the
+    // errors that happen meanwhile for it.
+    const early = (globalThis as { citadelArmEarly?: EarlyErrors }).citadelArmEarly;
+    if (early !== undefined) {
+      win.removeEventListener('error', early.h, true);
+      win.removeEventListener('unhandledrejection', early.h, true);
+      for (const event of early.q.splice(0)) (event.type === 'error' ? onError : onRejection)(event);
+    }
 
     win.document?.addEventListener('securitypolicyviolation', (event: Event) => {
       const violation = event as SecurityPolicyViolationEvent;

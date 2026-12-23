@@ -314,3 +314,37 @@ test('a handled capture never prompts', async () => {
   assert.equal(arm.lastTicketOffer, null);
   assert.equal(calls.filter((c) => c.url.includes('/v1/config')).length, 0);
 });
+
+test('errors from before the script arrived are reported, once', async () => {
+  const batches: Batch[] = [];
+  const early = { q: [] as Event[], h: (event: Event) => void early.q.push(event) };
+  (globalThis as { citadelArmEarly?: unknown }).citadelArmEarly = early;
+  window.addEventListener('error', early.h, true);
+  const error = new TypeError('thrown while the page was loading');
+  window.dispatchEvent(new ErrorEvent('error', { error, message: error.message }));
+  const arm = start(batches);
+  window.dispatchEvent(new ErrorEvent('error', { error: new TypeError('later'), message: 'later' }));
+  await arm.flush();
+  delete (globalThis as { citadelArmEarly?: unknown }).citadelArmEarly;
+  const messages = batches.flatMap((batch) => batch.captures.map((capture) => capture.message));
+  assert.deepEqual(messages.filter((m) => m.startsWith('thrown')), ['thrown while the page was loading']);
+  assert.equal(early.q.length, 0, 'the tag stops keeping them');
+});
+
+test('behind a gate: a new visitor\'s error is not kept; one who agreed before is waited for', async () => {
+  const batches: Batch[] = [];
+  const newcomer = start(batches, { consentMode: 'gated', autocapture: false });
+  assert.equal(newcomer.captureException(new Error('before the answer')), null);
+  getCore().consent.grant();
+  await newcomer.flush();
+  assert.equal(batches.length, 0);
+
+  resetCoreForTesting();
+  const again = start(batches, { consentMode: 'gated', autocapture: false });
+  again.captureException(new Error('no user jane@example.com'));
+  await again.flush();
+  assert.equal(batches.length, 0, 'nothing leaves before this page is told');
+  getCore().consent.grant();
+  await again.flush();
+  assert.equal(batches[0]?.captures[0]?.message, 'no user [email]');
+});

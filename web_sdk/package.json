@@ -1,6 +1,6 @@
 {
   "name": "@citadel/arm-web",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ARM for the browser, on the Citadel Core SDK: uncaught errors, unhandled rejections, failed requests, resource and CSP failures, sent to the shared ARM ingest with Core's breadcrumbs and session.",
   "license": "UNLICENSED",
   "private": true,

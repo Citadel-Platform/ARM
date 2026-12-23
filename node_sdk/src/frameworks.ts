@@ -6,7 +6,8 @@ import type { ArmNode, RequestContext } from './arm.js';
  * a version bump in one cannot break the others.
  *
  * What a request contributes to a capture: method, route pattern, path
- * without its query, status and duration. Never a header, a cookie or a body.
+ * without its query, status and duration, and the visit's session id when
+ * `arm-web` sends it. Never another header, a cookie or a body.
  */
 
 export interface RequestHookOptions {
@@ -15,6 +16,26 @@ export interface RequestHookOptions {
 }
 
 const captured = Symbol.for('citadel.arm.captured');
+
+/**
+ * The visit's id, when `arm-web` sent one. Anybody can send a header, so only
+ * something shaped like the id it makes is believed; the worst a forged one
+ * can do is name another visit.
+ */
+export function sessionOf(headers: unknown): string | undefined {
+  try {
+    const held = headers as { get?: (name: string) => string | null } & Record<string, unknown>;
+    const value = typeof held?.get === 'function' ? held.get('x-citadel-session') : held?.['x-citadel-session'];
+    return typeof value === 'string' && /^[A-Za-z0-9-]{16,64}$/.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function withSession(request: RequestContext, headers: unknown): RequestContext {
+  const sessionId = sessionOf(headers);
+  return sessionId === undefined ? request : { ...request, sessionId };
+}
 
 /**
  * The error types a request's outcome is reported under — the same names
@@ -35,6 +56,7 @@ interface NodeRequest {
   originalUrl?: string;
   baseUrl?: string;
   route?: { path?: unknown };
+  headers?: unknown;
   [captured]?: boolean;
 }
 
@@ -108,7 +130,7 @@ export function armRequestHandler(arm: ArmNode, options: RequestHookOptions = {}
           if (route !== undefined) request.route = route;
           const path = pathOf(req.originalUrl ?? req.url);
           if (path !== undefined) request.path = path;
-          reportResponse(arm, request, req[captured] === true, slowMs);
+          reportResponse(arm, withSession(request, req.headers), req[captured] === true, slowMs);
         } catch {
           // Never into the host.
         }
@@ -142,7 +164,7 @@ export function armErrorHandler(arm: ArmNode) {
         category: 'exception',
         handled: false,
         tags: {},
-        request,
+        request: withSession(request, req.headers),
       });
       req[captured] = true;
     } catch {
@@ -153,6 +175,7 @@ export function armErrorHandler(arm: ArmNode) {
 }
 
 interface FastifyRequestLike {
+  headers?: unknown;
   method: string;
   url: string;
   routeOptions?: { url?: string };
@@ -184,7 +207,7 @@ export function armFastify(arm: ArmNode, options: RequestHookOptions = {}) {
       context.status = reply.statusCode;
       if (reply.elapsedTime !== undefined) context.durationMs = reply.elapsedTime;
     }
-    return context;
+    return withSession(context, req.headers);
   };
   const plugin = async (fastify: FastifyLike): Promise<void> => {
     fastify.addHook('onError', async (req, _reply, error) => {
@@ -216,6 +239,7 @@ export function armFastify(arm: ArmNode, options: RequestHookOptions = {}) {
 }
 
 interface NextRequestInfo {
+  headers?: unknown;
   path?: string;
   method?: string;
 }
@@ -248,7 +272,7 @@ export function armNextOnRequestError(arm: ArmNode) {
         category: 'exception',
         handled: false,
         tags: context?.routerKind ? { routerKind: context.routerKind } : {},
-        request: info,
+        request: withSession(info, request?.headers),
       });
       await arm.flush();
     } catch {
