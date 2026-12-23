@@ -46,7 +46,9 @@ app.use(armErrorHandler(arm));
   is batched off the request path on an unreferenced timer; an unreachable
   ingest costs a bounded request per batch.
 - **Send a header, cookie, body or query string.** A request contributes its
-  method, route pattern, path, status and duration. Stack paths under `root`
+  method, route pattern, path, status and duration — and the visit's session id
+  when `arm-web` sends it (`data-link-server="true"`, header
+  `X-Citadel-Session`), so the case names the visit it happened in. Stack paths under `root`
   (default `process.cwd()`) are sent relative to it.
 
 ## Development

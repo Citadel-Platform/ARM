@@ -6,20 +6,20 @@ into the client's own `citadel-arm` (decided 23/09/26).
 
 ## Install
 
-Core first, then ARM — both served by the ARM ingest:
+The tag, its options and the consent banner are in
+`citadel_docs/guides/arm-on-a-website-or-server.md`. It is a loader: two plain
+`<script src>` tags hold the page up, and left a site blank while the ingest
+hung. It also keeps errors from before `arm.js` arrives, in
+`window.citadelArmEarly`.
 
-```html
-<script src="https://ARM_INGEST/sdk/v1/citadel-core.js"></script>
-<script src="https://ARM_INGEST/sdk/v1/arm.js"
-        data-client-id="CLIENT_ID" data-ingest-key="ARM_INGEST_KEY"
-        data-release="2.3.0" data-environment="production"></script>
-```
-
-The three values come from Console → ARM → Set up ARM → *Issue the ingest key*.
-A page that also runs Conduit loads `citadel-core.js` once.
+On a page that also runs Conduit, each tag loads its own copy of Core (7 KB);
+the second finds the first's instance and uses it.
 
 npm: `init({ clientId, ingestKey, ingestUrl })`, then
 `arm.captureException(error, { feature, operation, severity })`.
+
+`consentMode: 'gated'` waits for `getCore().consent.grant()`; `linkServer: true`
+names the visit in requests to the page's own origin, for `@citadel/arm-node`.
 
 ## What it captures
 
@@ -50,5 +50,4 @@ fingerprint that is stored; this copy only recognises a repeat on the page.
 
 ## Not yet
 
-No source-map symbolication; no release-health session counts (Feature 1.6.2);
-not deployed. See `citadel_docs/operator/10-known-limits.md`.
+No source-map symbolication; no release-health session counts (Feature 1.6.2). See `citadel_docs/operator/10-known-limits.md`.
