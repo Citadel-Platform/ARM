@@ -78,7 +78,7 @@ final class ArmAlerting {
 
   /// The alert store's id for `(arm, issueId)`: the same digest
   /// `platformAlertId` takes, so both sides name one record.
-  static String alertIdFor(String issueId) => armAlertDigest('arm $issueId ');
+  static String alertIdFor(String issueId) => armAlertDigest('arm\u0000$issueId\u0000');
 
   // -------------------------------------------------------------------------
   // Evaluate
