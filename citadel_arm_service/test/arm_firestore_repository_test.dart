@@ -277,15 +277,16 @@ void main() {
     }
 
     test('is paged end to end, once each, newest first', () async {
-      final fake = seeded(6001);
-      final ids = await readAll(serviceOver(fake));
-      expect(ids, hasLength(6001));
-      expect(ids.toSet(), hasLength(6001));
+      // Past the limit that used to refuse the list outright.
+      final fake = seeded(1201);
+      final ids = await readAll(serviceOver(fake, budget: 1000));
+      expect(ids, hasLength(1201));
+      expect(ids.toSet(), hasLength(1201));
       expect(ids, ids.toList()..sort((a, b) => b.compareTo(a)));
     });
 
     test('costs a page, not the collection', () async {
-      final fake = seeded(6001);
+      final fake = seeded(1201);
       await serviceOver(fake).listCases(
         projectId: _citadelProjectId,
         query: const ArmCaseQuery(pageSize: 25),

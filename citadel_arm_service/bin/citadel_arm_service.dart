@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:citadel_arm_service/citadel_arm_service.dart';
+import 'package:googleapis/cloudtasks/v2.dart' as tasks_api;
 import 'package:googleapis/firestore/v1.dart' as firestore_api;
+import 'package:googleapis/secretmanager/v1.dart' as secrets_api;
 import 'package:googleapis_auth/auth_io.dart';
+import 'package:http/http.dart' as http;
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 
@@ -25,18 +29,53 @@ Future<void> main() async {
       armDefaultMaxScanDocuments;
 
   final authClient = await clientViaApplicationDefaultCredentials(
-    scopes: <String>[firestore_api.FirestoreApi.datastoreScope],
+    // Cloud Tasks and Secret Manager besides Firestore, for alerting. What the
+    // account may do with them is its IAM's to say.
+    scopes: <String>[firestore_api.FirestoreApi.cloudPlatformScope],
   );
   final firestoreApi = firestore_api.FirestoreApi(authClient);
 
+  final router = FirestoreArmProjectRouter(
+    firestoreApi: firestoreApi,
+    registryProjectId: registryProjectId,
+    registryDatabaseId: registryDatabaseId,
+  );
+  final registryDocumentsRoot =
+      'projects/$registryProjectId/databases/$registryDatabaseId/documents';
+  final alertSettings = createArmAlertSettingsReader(
+    firestoreApi: firestoreApi,
+    registryDocumentsRoot: registryDocumentsRoot,
+  );
+  final alertQueue = createCloudTasksArmAlertQueue(
+    tasks_api.CloudTasksApi(authClient),
+  );
+  final secrets = secrets_api.SecretManagerApi(authClient);
+  final outbound = http.Client();
+  final alerting = ArmAlerting(
+    firestoreApi: firestoreApi,
+    router: router,
+    registryDocumentsRoot: registryDocumentsRoot,
+    settings: alertSettings,
+    queue: alertQueue,
+    sendEmail: createArmAlertEmailSender(
+      client: outbound,
+      readSecret: (String version) async => utf8.decode(
+        base64Decode(
+          (await secrets.projects.secrets.versions.access(
+            version,
+          )).payload!.data!,
+        ),
+      ),
+    ),
+    sendWebhook: createArmAlertWebhookSender(client: outbound),
+  );
+
   final service = ArmPrivateService(
+    channelSender: alerting.testChannel,
+    alerts: ArmAlertSignal(settings: alertSettings, queue: alertQueue),
     repository: FirestoreArmEvidenceRepository(
       firestoreApi: firestoreApi,
-      router: FirestoreArmProjectRouter(
-        firestoreApi: firestoreApi,
-        registryProjectId: registryProjectId,
-        registryDatabaseId: registryDatabaseId,
-      ),
+      router: router,
       // Alerting configuration lives in the registry project, never in a
       // client's own database: it decides who Citadel sends messages to.
       registryProjectId: registryProjectId,
@@ -50,6 +89,12 @@ Future<void> main() async {
       .addHandler(
         createArmPrivateServiceHandler(
           service: service,
+          alerting: alerting,
+          authorizeAlertTask: createGoogleOidcAlertTaskAuthorizer(
+            expectedAudience: audience,
+            callerServiceAccount: () async =>
+                (await alertSettings()).callerServiceAccount,
+          ),
           authorizer: createGoogleOidcArmAuthorizer(
             expectedAudience: audience,
             allowedCallerEmails: allowedCallers,

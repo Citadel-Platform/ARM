@@ -70,6 +70,45 @@ ArmPrivateRequestAuthorizer createGoogleOidcArmAuthorizer({
   };
 }
 
+/// Admits the alert queue, and only it, to the task routes. Which account that
+/// is comes from the environment's alert settings.
+Future<void> Function(String authorizationHeader)
+createGoogleOidcAlertTaskAuthorizer({
+  required String expectedAudience,
+  required Future<String> Function() callerServiceAccount,
+  http.Client? httpClient,
+  DateTime Function()? clock,
+}) {
+  final client = httpClient ?? http.Client();
+  final now = clock ?? (() => DateTime.now().toUtc());
+  final verified = <String, _VerifiedCaller>{};
+  return (String header) async {
+    final caller = (await callerServiceAccount()).trim().toLowerCase();
+    final token = _bearerToken(header);
+    if (token == null || caller.isEmpty) {
+      throw const ArmServiceException(
+        code: ArmServiceErrorCode.unauthenticated,
+        message: 'A Google identity token is required.',
+      );
+    }
+    final currentTime = now();
+    verified.removeWhere((_, held) => !held.expiresAt.isAfter(currentTime));
+    final held = verified[token] ??= await _verifyCaller(
+      client: client,
+      token: token,
+      expectedAudience: expectedAudience,
+      allowedCallerEmails: <String>{caller},
+      currentTime: currentTime,
+    );
+    if (held.email != caller) {
+      throw const ArmServiceException(
+        code: ArmServiceErrorCode.permissionDenied,
+        message: 'The caller is not the ARM alert queue.',
+      );
+    }
+  };
+}
+
 Future<_VerifiedCaller> _verifyCaller({
   required http.Client client,
   required String token,
@@ -151,6 +190,9 @@ ArmAuthorizedPrincipal _principal(ArmAuthorizationRequest request) {
   final actorEmail = request.forwardedActorEmail?.trim().toLowerCase();
   final needsOperator =
       request.operation == ArmPrivateOperation.updateIssueStatus ||
+      request.operation == ArmPrivateOperation.writeAlertSettings ||
+      request.operation == ArmPrivateOperation.readChannelSecret ||
+      request.operation == ArmPrivateOperation.rotateChannelSecret ||
       request.operation == ArmPrivateOperation.updateCaseStatus;
 
   if (needsOperator &&

@@ -55,6 +55,10 @@ enum ArmPrivateOperation {
   writeChannel,
   deleteChannel,
   testChannel,
+  readAlertSettings,
+  writeAlertSettings,
+  readChannelSecret,
+  rotateChannelSecret,
 }
 
 enum ArmServiceErrorCode {
@@ -219,7 +223,7 @@ abstract class ArmIssuePageSlice with _$ArmIssuePageSlice {
   const factory ArmIssuePageSlice({
     @Default(<ArmIssueRecord>[]) List<ArmIssueRecord> issues,
     @Default(false) bool hasMore,
-  
+
     /// Where the next page starts, when it is not the last record here: a
     /// filtered read may stop between matches.
     ArmPageCursor? nextCursor,
@@ -231,7 +235,7 @@ abstract class ArmCasePageSlice with _$ArmCasePageSlice {
   const factory ArmCasePageSlice({
     @Default(<ArmCaseRecord>[]) List<ArmCaseRecord> cases,
     @Default(false) bool hasMore,
-  
+
     /// Where the next page starts, when it is not the last record here: a
     /// filtered read may stop between matches.
     ArmPageCursor? nextCursor,
@@ -475,10 +479,10 @@ abstract class ArmChannelTestOutcome with _$ArmChannelTestOutcome {
 /// service says it cannot test rather than reporting a delivery that did not
 /// happen.
 typedef ArmChannelSender =
-    Future<ArmChannelTestOutcome> Function(
-      ArmNotificationChannel channel,
-      String body,
-    );
+    Future<ArmChannelTestOutcome> Function({
+      required String projectId,
+      required ArmNotificationChannel channel,
+    });
 
 // ---------------------------------------------------------------------------
 // Tickets (Feature 1.5)
@@ -617,7 +621,7 @@ abstract class ArmTicketPageSlice with _$ArmTicketPageSlice {
   const factory ArmTicketPageSlice({
     @Default(<ArmTicketRecord>[]) List<ArmTicketRecord> tickets,
     @Default(false) bool hasMore,
-  
+
     /// Where the next page starts, when it is not the last record here: a
     /// filtered read may stop between matches.
     ArmPageCursor? nextCursor,

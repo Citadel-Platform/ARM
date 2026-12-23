@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io' show stderr;
 
 import 'package:arm_tooling_core/arm_tooling_core.dart';
 import 'package:crypto/crypto.dart';
 
+import 'arm_alert_settings.dart';
 import 'arm_private_service.dart';
 import 'arm_project_router.dart';
 import 'arm_service_models.dart'
@@ -507,6 +509,7 @@ final class ArmIngestOutcome {
     required this.caseId,
     required this.issueId,
     required this.duplicate,
+    this.transition = ArmAlertTransition.repeated,
   });
 
   final String captureId;
@@ -515,6 +518,10 @@ final class ArmIngestOutcome {
 
   /// The case already existed: a redelivery, recorded once.
   final bool duplicate;
+
+  /// What this capture meant for its issue, for alerting. Not told to the
+  /// sender.
+  final ArmAlertTransition transition;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'captureId': captureId,
@@ -576,13 +583,17 @@ final class ArmIngestService {
     required ArmProjectRouter router,
     required ArmIngestStore store,
     required ArmIngestRateLimiter rateLimiter,
+    ArmAlertSignal? alerts,
     DateTime Function()? clock,
-  }) : _keys = keys,
+  }) : _alerts = alerts,
+       _keys = keys,
        _router = router,
        _store = store,
        _rateLimiter = rateLimiter,
        _clock = clock ?? (() => DateTime.now().toUtc());
 
+  /// Absent where nobody is to be told: the local ingest, and tests.
+  final ArmAlertSignal? _alerts;
   final ArmIngestKeyRegistry _keys;
   final ArmProjectRouter _router;
   final ArmIngestStore _store;
@@ -654,7 +665,53 @@ final class ArmIngestService {
         throw _rejectionFor(error);
       }
     }
+    await _signal(client, outcomes);
     return outcomes;
+  }
+
+  /// Queues a look at each fault these captures touched, once all of them are
+  /// stored.
+  ///
+  /// A queue that is briefly away fails the request when a fault has just
+  /// opened: the sender retries, the captures are found already stored, and
+  /// the signal is sent then. A queue that refuses is a deployment fault, and
+  /// a client's evidence is not turned away for it; neither is a repeat, which
+  /// the next repeat makes good.
+  Future<void> _signal(String client, List<ArmIngestOutcome> outcomes) async {
+    final ArmAlertSignal? alerts = _alerts;
+    if (alerts == null) return;
+    final Map<String, ArmIngestOutcome> latest = <String, ArmIngestOutcome>{};
+    for (final ArmIngestOutcome outcome in outcomes) {
+      final ArmIngestOutcome? held = latest[outcome.issueId];
+      if (held == null || outcome.transition.index < held.transition.index) {
+        latest[outcome.issueId] = outcome;
+      }
+    }
+    for (final ArmIngestOutcome outcome in latest.values) {
+      try {
+        await alerts.send(
+          projectId: client,
+          issueId: outcome.issueId,
+          transition: outcome.transition,
+          version: outcome.caseId,
+        );
+      } on Object catch (error) {
+        stderr.writeln(
+          jsonEncode(<String, Object?>{
+            'severity': 'ERROR',
+            'message': 'ARM alert not queued for $client/${outcome.issueId}: $error',
+          }),
+        );
+        if (error is! ArmAlertQueueRefused &&
+            outcome.transition != ArmAlertTransition.repeated) {
+          throw const ArmIngestRejection(
+            503,
+            'unavailable',
+            'Stored, but alerting is briefly unavailable. Send it again.',
+          );
+        }
+      }
+    }
   }
 
   // `default` and `citadel` always exist: an install that names no target is

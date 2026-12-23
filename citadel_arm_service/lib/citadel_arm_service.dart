@@ -8,3 +8,7 @@ export 'src/arm_ingest.dart';
 export 'src/arm_ingest_firestore.dart';
 export 'src/arm_ingest_handler.dart';
 export 'src/arm_otlp.dart';
+export 'src/arm_alert_rules.dart';
+export 'src/arm_alert_settings.dart';
+export 'src/arm_alert_transports.dart';
+export 'src/arm_alerting.dart';

@@ -747,33 +747,11 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
     );
   }
 
-  ArmIssueRecord? _issueRecord(firestore_api.Document document) {
-    final fields = document.fields ?? const <String, firestore_api.Value>{};
-    final issueId = _resourceId(fields['issueId']) ?? _documentId(document);
-    final lastSeenAt = _timestamp(fields['lastSeenAt']);
-    if (issueId == null || lastSeenAt == null) {
-      return null;
-    }
-    return ArmIssueRecord(
-      issueId: issueId,
-      severity: _text(fields['severity'], fallback: 'unknown'),
-      category: _text(fields['category']),
-      feature: _text(fields['feature']),
-      operation: _text(fields['operation']),
-      firstSeenAt: _timestamp(fields['firstSeenAt']) ?? lastSeenAt,
-      lastSeenAt: lastSeenAt,
-      caseCount: _integer(fields['caseCount']),
-      firstCaseId: _resourceId(fields['firstCaseId']),
-      lastCaseId: _resourceId(fields['lastCaseId']),
-      status: _issueStatus(fields['status']),
-      appVersion: _optionalText(fields['appVersion']),
-      buildNumber: _optionalText(fields['buildNumber']),
-      releaseChannel: _optionalText(fields['releaseChannel']),
-      environment: _optionalText(fields['environment']),
-      tags: _tagList(fields['tags']),
-    );
-  }
-
+  ArmIssueRecord? _issueRecord(firestore_api.Document document) =>
+      decodeArmIssueFields(
+        _documentId(document),
+        document.fields ?? const <String, firestore_api.Value>{},
+      );
   ArmCaseRecord? _caseRecord(firestore_api.Document document) {
     final fields = document.fields ?? const <String, firestore_api.Value>{};
     final caseId = _resourceId(fields['caseId']) ?? _documentId(document);
@@ -816,25 +794,55 @@ final class FirestoreArmEvidenceRepository implements ArmEvidenceRepository {
       severityUpdatedAt: _timestamp(fields['severityUpdatedAt']),
     );
   }
+}
 
-  /// A fingerprint's tags, from whatever is stored.
-  ///
-  /// Tolerant of a missing or wrongly typed field and strict about the values:
-  /// a document written by an older build has no `tags`, which is untagged and
-  /// not an error, while a malformed entry is dropped rather than surfaced —
-  /// a tag nobody can read is not worth failing a whole listing over.
-  List<String> _tagList(firestore_api.Value? value) {
-    final List<firestore_api.Value>? values = value?.arrayValue?.values;
-    if (values == null) return const <String>[];
-    final Set<String> tags = <String>{};
-    for (final firestore_api.Value entry in values) {
-      final String? tag = entry.stringValue?.trim().toLowerCase();
-      if (tag == null || tag.isEmpty) continue;
-      tags.add(tag);
-    }
-    final List<String> ordered = tags.toList()..sort();
-    return List<String>.unmodifiable(ordered);
+/// An issue from its stored fields, or null when they do not describe one.
+ArmIssueRecord? decodeArmIssueFields(
+  String? documentId,
+  Map<String, firestore_api.Value> fields,
+) {
+  final issueId = _resourceId(fields['issueId']) ?? documentId;
+  final lastSeenAt = _timestamp(fields['lastSeenAt']);
+  if (issueId == null || lastSeenAt == null) {
+    return null;
   }
+  return ArmIssueRecord(
+    issueId: issueId,
+    severity: _text(fields['severity'], fallback: 'unknown'),
+    category: _text(fields['category']),
+    feature: _text(fields['feature']),
+    operation: _text(fields['operation']),
+    firstSeenAt: _timestamp(fields['firstSeenAt']) ?? lastSeenAt,
+    lastSeenAt: lastSeenAt,
+    caseCount: _integer(fields['caseCount']),
+    firstCaseId: _resourceId(fields['firstCaseId']),
+    lastCaseId: _resourceId(fields['lastCaseId']),
+    status: _issueStatus(fields['status']),
+    appVersion: _optionalText(fields['appVersion']),
+    buildNumber: _optionalText(fields['buildNumber']),
+    releaseChannel: _optionalText(fields['releaseChannel']),
+    environment: _optionalText(fields['environment']),
+    tags: _tagList(fields['tags']),
+  );
+}
+
+/// A fingerprint's tags, from whatever is stored.
+///
+/// Tolerant of a missing or wrongly typed field and strict about the values:
+/// a document written by an older build has no `tags`, which is untagged and
+/// not an error, while a malformed entry is dropped rather than surfaced —
+/// a tag nobody can read is not worth failing a whole listing over.
+List<String> _tagList(firestore_api.Value? value) {
+  final List<firestore_api.Value>? values = value?.arrayValue?.values;
+  if (values == null) return const <String>[];
+  final Set<String> tags = <String>{};
+  for (final firestore_api.Value entry in values) {
+    final String? tag = entry.stringValue?.trim().toLowerCase();
+    if (tag == null || tag.isEmpty) continue;
+    tags.add(tag);
+  }
+  final List<String> ordered = tags.toList()..sort();
+  return List<String>.unmodifiable(ordered);
 }
 
 class _Page<T> {

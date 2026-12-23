@@ -2,6 +2,8 @@ import 'package:arm_tooling_core/arm_tooling_core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:googleapis/firestore/v1.dart' as firestore_api;
 
+import 'arm_alert_rules.dart' show armRepeatWindow;
+import 'arm_alert_settings.dart' show ArmAlertTransition;
 import 'arm_ingest.dart';
 import 'arm_private_service.dart';
 import 'arm_project_router.dart';
@@ -160,6 +162,12 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
             caseId: caseId,
             issueId: issueId,
             duplicate: true,
+            // A redelivery of the capture that opened an incident opens it
+            // again: the first send may have died before it was signalled.
+            transition:
+                found(issueName)?.fields?['incidentId']?.stringValue == caseId
+                ? ArmAlertTransition.opened
+                : ArmAlertTransition.repeated,
           );
         }
 
@@ -207,6 +215,15 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
             issue.remove(field);
           }
         }
+        final ArmAlertTransition transition = _incident(
+          issue: issue,
+          existing: existing,
+          caseId: caseId,
+          count: count,
+          capture: capture,
+          severity: request.severity.wireName,
+          receivedAt: receivedAt,
+        );
         final Map<String, dynamic> caseDocument = <String, dynamic>{
           ...buildArmCaseDocumentMap(
             caseId: caseId,
@@ -250,6 +267,7 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
           caseId: caseId,
           issueId: issueId,
           duplicate: false,
+          transition: transition,
         );
       } on firestore_api.DetailedApiRequestError catch (error) {
         // Two captures of one fault racing on its issue. Firestore aborts one;
@@ -258,6 +276,58 @@ final class FirestoreArmIngestStore implements ArmIngestStore {
         throw _failure(error);
       }
     }
+  }
+
+  /// Keeps the issue's incident: one run of the fault, from its first capture
+  /// until somebody resolves it.
+  ///
+  /// A capture of a resolved fault, of something that happened after it was
+  /// resolved, opens a new incident and the issue with it. That is the one
+  /// triage field the ingest writes: left as it was, a fault happening now
+  /// would sit among the ones that are over.
+  ArmAlertTransition _incident({
+    required Map<String, dynamic> issue,
+    required Map<String, firestore_api.Value> existing,
+    required String caseId,
+    required int count,
+    required ArmIngestCapture capture,
+    required String severity,
+    required DateTime receivedAt,
+  }) {
+    DateTime? time(String field) => DateTime.tryParse(
+      existing[field]?.timestampValue ?? existing[field]?.stringValue ?? '',
+    )?.toUtc();
+
+    final DateTime? window = time('windowStartedAt');
+    final bool sameWindow =
+        window != null && receivedAt.difference(window) < armRepeatWindow;
+    issue['windowStartedAt'] = sameWindow ? window : receivedAt;
+    issue['windowCount'] = sameWindow
+        ? (int.tryParse(existing['windowCount']?.integerValue ?? '') ?? 0) + 1
+        : 1;
+
+    final String status = (existing['status']?.stringValue ?? '').toLowerCase();
+    final bool ended = status == 'resolved' || status == 'closed';
+    final DateTime? endedAt = time('statusUpdatedAt');
+    final bool returned =
+        ended && (endedAt == null || capture.occurredAt.isAfter(endedAt));
+    if (count == 0 || returned) {
+      issue['incidentId'] = caseId;
+      issue['incidentKind'] = returned ? 'returned' : 'new';
+      issue['incidentStartedAt'] = receivedAt;
+      if (returned) {
+        issue['status'] = 'open';
+        issue['statusUpdatedAt'] = receivedAt;
+        issue['statusUpdatedBy'] = 'citadel_arm_ingest';
+        issue['statusSource'] = 'citadel_arm_ingest';
+      }
+      return ArmAlertTransition.opened;
+    }
+    const Set<String> serious = <String>{'serious', 'critical'};
+    return serious.contains(severity) &&
+            !serious.contains(existing['severity']?.stringValue)
+        ? ArmAlertTransition.escalated
+        : ArmAlertTransition.repeated;
   }
 
   @override

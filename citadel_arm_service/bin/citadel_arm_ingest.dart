@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:citadel_arm_service/citadel_arm_service.dart';
+import 'package:googleapis/cloudtasks/v2.dart' as tasks_api;
 import 'package:googleapis/firestore/v1.dart' as firestore_api;
 import 'package:googleapis_auth/auth_io.dart';
 import 'package:shelf/shelf.dart';
@@ -26,7 +27,7 @@ Future<void> main() async {
       600;
 
   final AutoRefreshingAuthClient authClient = await clientViaApplicationDefaultCredentials(
-    scopes: <String>[firestore_api.FirestoreApi.datastoreScope],
+    scopes: <String>[firestore_api.FirestoreApi.cloudPlatformScope],
   );
   final firestore_api.FirestoreApi firestoreApi = firestore_api.FirestoreApi(authClient);
 
@@ -43,6 +44,16 @@ Future<void> main() async {
     ),
     store: FirestoreArmIngestStore(firestoreApi: firestoreApi),
     rateLimiter: ArmIngestRateLimiter(capturesPerMinute: perMinute),
+    // Only says that a fault changed. Whether anybody hears of it is the
+    // evidence service's to decide; this identity reads no alert rules.
+    alerts: ArmAlertSignal(
+      settings: createArmAlertSettingsReader(
+        firestoreApi: firestoreApi,
+        registryDocumentsRoot:
+            'projects/$registryProjectId/databases/$registryDatabaseId/documents',
+      ),
+      queue: createCloudTasksArmAlertQueue(tasks_api.CloudTasksApi(authClient)),
+    ),
   );
 
   final ArmSdkAssets sdkAssets = ArmSdkAssets.load(

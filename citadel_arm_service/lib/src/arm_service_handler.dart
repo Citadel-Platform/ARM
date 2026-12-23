@@ -4,6 +4,9 @@ import 'dart:typed_data';
 
 import 'package:shelf/shelf.dart';
 
+import 'arm_alert_rules.dart';
+import 'arm_alert_settings.dart';
+import 'arm_alerting.dart';
 import 'arm_private_service.dart';
 import 'arm_service_json.dart';
 import 'arm_service_models.dart';
@@ -18,10 +21,44 @@ const String armForwardedActorEmailHeader = 'x-citadel-actor-email';
 Handler createArmPrivateServiceHandler({
   required ArmPrivateService service,
   required ArmPrivateRequestAuthorizer authorizer,
+  ArmAlerting? alerting,
+
+  /// Whether a request's bearer token is the alert queue's own. Kept apart
+  /// from [authorizer]: the queue may ask for work to be done and for nothing
+  /// to be read, and the Platform API the other way about.
+  Future<void> Function(String authorizationHeader)? authorizeAlertTask,
 }) {
+  ArmAlerting alerts() =>
+      alerting ??
+      (throw const ArmServiceException(
+        code: ArmServiceErrorCode.unavailable,
+        message: 'ARM alerting is not configured on this deployment.',
+      ));
+
   return (Request request) async {
     final requestId = _requestId(request.headers['x-request-id']);
     try {
+      if (_alertTask(request) case final String task) {
+        if (authorizeAlertTask == null) throw _notFound();
+        await authorizeAlertTask(request.headers['authorization'] ?? '');
+        final Object? body = await _jsonBody(request);
+        if (body is! Map<String, Object?>) {
+          throw const FormatException('An object is required.');
+        }
+        String field(String name) => _resourceId('${body[name] ?? ''}', name);
+        return _jsonResponse(200, <String, Object?>{
+          'requestId': requestId,
+          ...task == armAlertEvaluateRoute
+              ? await alerts().evaluate(
+                  projectId: field('projectId'),
+                  issueId: field('issueId'),
+                )
+              : await alerts().deliver(
+                  projectId: field('projectId'),
+                  deliveryId: field('deliveryId'),
+                ),
+        });
+      }
       final route = _route(request);
       final principal = await _authorize(
         request: request,
@@ -224,6 +261,52 @@ Handler createArmPrivateServiceHandler({
             'projectId': route.projectId,
             ...encodeArmChannelTestOutcome(outcome),
           });
+        case ArmPrivateOperation.readAlertSettings:
+          return _jsonResponse(200, <String, Object?>{
+            'requestId': requestId,
+            ...await alerts().readProjectSettings(route.projectId),
+          });
+        case ArmPrivateOperation.writeAlertSettings:
+          final value = ArmAlertProjectSettings.fromJson(
+            await _jsonBody(request),
+          );
+          return _jsonResponse(200, <String, Object?>{
+            'requestId': requestId,
+            ...await alerts().writeProjectSettings(
+              projectId: route.projectId,
+              value: value,
+              updatedBy: principal.actorEmail ?? principal.actorId,
+            ),
+          });
+        case ArmPrivateOperation.readChannelSecret:
+        case ArmPrivateOperation.rotateChannelSecret:
+          final configuration = await service.readAlerting(
+            projectId: route.projectId,
+          );
+          if (!configuration.channels.any(
+            (channel) =>
+                channel.channelId == route.resourceId &&
+                channel.type == ArmChannelType.webhook,
+          )) {
+            throw const ArmServiceException(
+              code: ArmServiceErrorCode.notFound,
+              message: 'No webhook channel has that id.',
+            );
+          }
+          return _jsonResponse(200, <String, Object?>{
+            'requestId': requestId,
+            'projectId': route.projectId,
+            'channelId': route.resourceId,
+            'secret': await alerts().channelSecret(
+              projectId: route.projectId,
+              channelId: route.resourceId!,
+              rotate:
+                  route.operation == ArmPrivateOperation.rotateChannelSecret,
+            ),
+            'signing':
+                'x-citadel-webhook-signature: v1=<hex HMAC-SHA256 of '
+                '"<x-citadel-webhook-timestamp>.<raw body>">',
+          });
         case ArmPrivateOperation.updateCaseSeverity:
           final patch = decodeArmCaseSeverityPatch(await _jsonBody(request));
           final caseRecord = await service.updateCaseSeverity(
@@ -329,6 +412,20 @@ Future<ArmAuthorizedPrincipal> _authorize({
   }
 }
 
+/// The task a queue is delivering, if this is one.
+String? _alertTask(Request request) => switch (request.url.pathSegments) {
+  ['v1', 'internal', 'arm-alerts', final String task]
+      when request.method == 'POST' &&
+          (task == armAlertEvaluateRoute || task == armAlertDeliverRoute) =>
+    task,
+  _ => null,
+};
+
+ArmServiceException _notFound() => const ArmServiceException(
+  code: ArmServiceErrorCode.notFound,
+  message: 'ARM service route was not found.',
+);
+
 _ArmRoute _route(Request request) {
   final segments = request.url.pathSegments;
   if (segments.length < 5 ||
@@ -387,6 +484,30 @@ _ArmRoute _route(Request request) {
     return _ArmRoute(
       operation: ArmPrivateOperation.readAlerting,
       projectId: projectId,
+    );
+  }
+  if (segments.length == 6 &&
+      resource == 'alerting' &&
+      segments[5] == 'settings' &&
+      (request.method == 'GET' || request.method == 'PUT')) {
+    return _ArmRoute(
+      operation: request.method == 'GET'
+          ? ArmPrivateOperation.readAlertSettings
+          : ArmPrivateOperation.writeAlertSettings,
+      projectId: projectId,
+    );
+  }
+  if (request.method == 'POST' &&
+      segments.length == 8 &&
+      resource == 'alerting' &&
+      segments[5] == 'channels' &&
+      (segments[7] == 'secret' || segments[7] == 'rotate-secret')) {
+    return _ArmRoute(
+      operation: segments[7] == 'secret'
+          ? ArmPrivateOperation.readChannelSecret
+          : ArmPrivateOperation.rotateChannelSecret,
+      projectId: projectId,
+      resourceId: _resourceId(segments[6], 'channelId'),
     );
   }
   if (request.method == 'PUT' &&

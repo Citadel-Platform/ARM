@@ -46,6 +46,11 @@ final class FakeFirestore {
           request.url.queryParameters['currentDocument.exists'] == 'true') {
         return _error(404, 'not found');
       }
+      final wanted = request.url.queryParameters['currentDocument.updateTime'];
+      if (wanted != null && wanted != store[name]?['updateTime']) {
+        return _error(400, 'the document has changed');
+      }
+      _writes += 1;
       final body = jsonDecode(request.body) as Map<String, Object?>;
       _write(
         name,
@@ -99,6 +104,7 @@ final class FakeFirestore {
         return _error(404, 'not found');
       }
     }
+    _writes += 1;
     for (final write in writes) {
       if (write['delete'] case final String name) {
         store.remove(name);
@@ -113,8 +119,16 @@ final class FakeFirestore {
             ?.cast<String>(),
       );
     }
-    return _json(const <String, Object?>{});
+    return _json(<String, Object?>{
+      'writeResults': <Object?>[
+        for (final _ in writes) <String, Object?>{'updateTime': _time()},
+      ],
+    });
   }
+
+  var _writes = 0;
+  String _time() =>
+      DateTime.utc(2026).add(Duration(milliseconds: _writes)).toIso8601String();
 
   void _write(String name, Map<String, Object?> fields, List<String>? mask) {
     final Map<String, Object?> next = mask == null
@@ -128,7 +142,11 @@ final class FakeFirestore {
         fields.containsKey(key) ? next[key] = fields[key] : next.remove(key);
       }
     }
-    store[name] = <String, Object?>{'name': name, 'fields': next};
+    store[name] = <String, Object?>{
+      'name': name,
+      'fields': next,
+      'updateTime': _time(),
+    };
   }
 
   http.Response _query(String parent, Map<String, Object?> query) {

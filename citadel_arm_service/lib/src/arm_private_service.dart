@@ -1,5 +1,7 @@
+import 'dart:io' show stderr;
 import 'dart:math';
 
+import 'arm_alert_settings.dart';
 import 'arm_service_json.dart';
 import 'arm_service_models.dart';
 
@@ -98,10 +100,12 @@ final class ArmPrivateService {
   ArmPrivateService({
     required ArmEvidenceRepository repository,
     ArmChannelSender? channelSender,
+    ArmAlertSignal? alerts,
     DateTime Function()? clock,
     String Function()? generateId,
   }) : _repository = repository,
        _sender = channelSender,
+       _alerts = alerts,
        _clock = clock ?? _utcNow,
        _generateId = generateId ?? _randomResourceId;
 
@@ -130,6 +134,7 @@ final class ArmPrivateService {
   /// transport, and the route then says it cannot test rather than reporting a
   /// delivery that did not happen.
   final ArmChannelSender? _sender;
+  final ArmAlertSignal? _alerts;
 
   Future<ArmIssuePage> listIssues({
     required String projectId,
@@ -248,6 +253,18 @@ final class ArmPrivateService {
         code: ArmServiceErrorCode.internal,
         message: 'ARM repository returned an inconsistent issue update.',
       );
+    }
+    // Resolving a fault closes its alert. Not worth failing the change for:
+    // the alert is looked at again the next time the fault is.
+    try {
+      await _alerts?.send(
+        projectId: target,
+        issueId: id,
+        transition: ArmAlertTransition.statusChanged,
+        version: '${_clock().microsecondsSinceEpoch}',
+      );
+    } on Object catch (error) {
+      stderr.writeln('ARM alert not queued for $target/$id: $error');
     }
     return validated;
   }
@@ -728,8 +745,8 @@ final class ArmPrivateService {
       );
     }
     final ArmChannelTestOutcome outcome = await _sender(
-      channel,
-      'Citadel ARM test message for $target. Nothing is wrong.',
+      projectId: target,
+      channel: channel,
     );
     await _repository.writeAlerting(
       projectId: target,
