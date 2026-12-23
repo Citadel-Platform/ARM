@@ -47,6 +47,10 @@ final class ArmExpiryCount {
   int skippedAsChanged = 0;
   DateTime? earliest;
 
+  /// When the oldest and the newest record to be stamped ended.
+  DateTime? oldestEnded;
+  DateTime? newestEnded;
+
   /// Why the project could not be read, when it could not.
   String? problem;
 
@@ -68,8 +72,14 @@ final class ArmExpiryCount {
           if (skippedAsChanged > 0) 'changed-meanwhile=$skippedAsChanged',
           if (earliest != null)
             'earliest-deletion=${earliest!.toIso8601String()}',
+          if (oldestEnded != null)
+            'ended=${oldestEnded!.toIso8601String()}'
+                '..${newestEnded!.toIso8601String()}',
         ].join(' ');
 }
+
+/// A record that is over: when it ended, if it says, and when it is to go.
+typedef _Over = ({DateTime? ended, DateTime due});
 
 final class ArmExpiryBackfill {
   ArmExpiryBackfill({
@@ -215,7 +225,7 @@ final class ArmExpiryBackfill {
     String parent,
     List<String> fields,
     bool apply,
-    DateTime? Function(
+    _Over? Function(
       Map<String, firestore_api.Value> fields,
       Map<String, firestore_api.Value> also,
     )
@@ -255,9 +265,9 @@ final class ArmExpiryBackfill {
           document.fields ?? const <String, firestore_api.Value>{};
       final Map<String, firestore_api.Value> change =
           <String, firestore_api.Value>{};
-      final DateTime? at = expiry(held, change);
+      final _Over? over = expiry(held, change);
       final bool stamped = held[armExpiryField]?.timestampValue != null;
-      if (at == null) {
+      if (over == null) {
         count.open += 1;
         if (!stamped) continue;
         count.toClear += 1;
@@ -266,9 +276,17 @@ final class ArmExpiryBackfill {
         continue;
       } else {
         count.toStamp += 1;
-        change[armExpiryField] = _value(at);
-        if (count.earliest == null || at.isBefore(count.earliest!)) {
-          count.earliest = at;
+        change[armExpiryField] = _value(over.due);
+        if (count.earliest?.isAfter(over.due) ?? true) {
+          count.earliest = over.due;
+        }
+        if (over.ended case final DateTime ended) {
+          if (count.oldestEnded?.isAfter(ended) ?? true) {
+            count.oldestEnded = ended;
+          }
+          if (count.newestEnded?.isBefore(ended) ?? true) {
+            count.newestEnded = ended;
+          }
         }
       }
       if (!apply) continue;
@@ -294,11 +312,11 @@ final class ArmExpiryBackfill {
 
   /// The full period from when it ended, and never less than the grace period
   /// from now.
-  DateTime _ended(DateTime? at, Duration retention) {
+  _Over _ended(DateTime? at, Duration retention) {
     final DateTime now = _clock();
     final DateTime earliest = now.add(grace);
     final DateTime due = (at ?? now).add(retention);
-    return due.isAfter(earliest) ? due : earliest;
+    return (ended: at, due: due.isAfter(earliest) ? due : earliest);
   }
 
   Stream<firestore_api.Document> _documents(
